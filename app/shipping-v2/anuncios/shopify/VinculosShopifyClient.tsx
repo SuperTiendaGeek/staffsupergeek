@@ -1,20 +1,29 @@
 "use client";
 
 // Anuncios → Shopify (30-nov-2026): cada producto de Shopify con su SKU del
-// portal. "Seguros" se confirman en bloque; "Por revisar" uno por uno (se
-// elige entre los candidatos o se escribe otro SKU). Vincular también deja en
-// Shopify el SKU del portal. Cuando todo esté vinculado se enciende la
-// sincronización (siguiente etapa).
+// portal. Una fila = un producto de Shopify y el SKU al que apunta; las
+// variantes de un mismo artículo (los colores de ACC-000142) van juntas y se
+// vinculan de una vez. "Seguros" se vinculan en bloque; "Por revisar" uno por
+// uno. Vincular también deja en Shopify el SKU del portal. Al vincular, la
+// fila pasa a "Vinculados". Cuando todo esté vinculado esta pantalla solo
+// muestra excepciones (productos creados a mano en Shopify, SKU cambiados).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, ExternalLink, Loader2, RefreshCw, Search, TriangleAlert, Unlink } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, ExternalLink, Loader2, RefreshCw, Search, TriangleAlert, Unlink } from "lucide-react";
 import type { Candidato, EstadoEmparejamiento } from "@/lib/shopify/emparejar";
 import type { TonoIndicador } from "@/lib/shopify/reglas";
 import type { FilaVinculoShopify, VistaVinculosShopify } from "@/lib/shopify/vinculos-servidor";
 
+const POR_PAGINA = 50;
 const ORDEN: EstadoEmparejamiento[] = ["seguro", "revisar", "sin_candidato", "vinculado"];
-const ETIQUETA: Record<EstadoEmparejamiento, string> = { seguro: "Seguros", revisar: "Por revisar", sin_candidato: "Sin candidato", vinculado: "Vinculados" };
+const ETIQUETA: Record<EstadoEmparejamiento, string> = { seguro: "Seguros", revisar: "Por revisar", sin_candidato: "No están en el portal", vinculado: "Vinculados" };
+const AYUDA: Record<EstadoEmparejamiento, string> = {
+  seguro: "El sistema está seguro de cuál es su SKU del portal. Revisa por encima y vincúlalos en bloque.",
+  revisar: "Hay uno o más candidatos, pero conviene que una persona elija el correcto.",
+  sin_candidato: "Están en Shopify pero no se encontró nada parecido en el portal: o hay que registrarlos en el portal, o ya no existen y se pueden archivar en Shopify.",
+  vinculado: "Ya tienen su SKU del portal. Desde aquí se puede deshacer un vínculo equivocado.",
+};
 const TONO: Record<TonoIndicador, string> = {
   verde: "border-[#7BE495]/35 bg-[#7BE495]/10 text-[#9FEFB3]",
   naranja: "border-[#FF914D]/35 bg-[#FF914D]/10 text-[#FFB07A]",
@@ -29,6 +38,24 @@ const OTRO = "__otro__";
 
 function dinero(v: number | null | undefined) {
   return typeof v === "number" ? `$${Number.isInteger(v) ? v : v.toFixed(2)}` : "";
+}
+
+function rangoPrecio(f: FilaVinculoShopify) {
+  const p = f.variantes.map((v) => v.precio).filter((x): x is number => x !== null);
+  if (!p.length) return "";
+  const [min, max] = [Math.min(...p), Math.max(...p)];
+  return min === max ? dinero(min) : `${dinero(min)}–${dinero(max)}`;
+}
+
+function stockFila(f: FilaVinculoShopify) {
+  const s = f.variantes.map((v) => v.stock).filter((x): x is number => x !== null);
+  return s.length ? s.reduce((a, b) => a + b, 0) : null;
+}
+
+function tituloFila(f: FilaVinculoShopify) {
+  if (f.variantes.length > 1) return `${f.titulo} · ${f.variantes.length} variantes`;
+  if (f.totalVariantes > 1 && f.variantes[0]?.titulo) return `${f.titulo} · ${f.variantes[0].titulo}`;
+  return f.titulo;
 }
 
 function motivo(c: Candidato) {
@@ -52,10 +79,10 @@ async function pedir<T>(url: string, init?: RequestInit): Promise<T> {
   return j.data as T;
 }
 
-/** Tras vincular un SKU, ninguna otra fila lo propone. */
-function sinEseSku(filas: FilaVinculoShopify[], sku: string, varianteId: string): FilaVinculoShopify[] {
+/** Tras vincular un SKU a un producto, las filas de OTROS productos ya no lo proponen. */
+function sinEseSku(filas: FilaVinculoShopify[], sku: string, productoId: string): FilaVinculoShopify[] {
   return filas.map((f) => {
-    if (f.varianteId === varianteId || f.resultado.estado === "vinculado" || !f.resultado.candidatos.some((c) => c.sku === sku)) return f;
+    if (f.productoId === productoId || f.resultado.estado === "vinculado" || !f.resultado.candidatos.some((c) => c.sku === sku)) return f;
     const candidatos = f.resultado.candidatos.filter((c) => c.sku !== sku);
     const estado: EstadoEmparejamiento = !candidatos.length ? "sin_candidato" : f.resultado.estado === "seguro" ? "revisar" : f.resultado.estado;
     return { ...f, resultado: { ...f.resultado, candidatos, estado } };
@@ -70,13 +97,15 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
   const [filtro, setFiltro] = useState<EstadoEmparejamiento>("seguro");
   const [archivados, setArchivados] = useState(false);
   const [buscar, setBuscar] = useState(buscarInicial);
+  const [pagina, setPagina] = useState(0);
   const [eleccion, setEleccion] = useState<Record<string, string>>({});
   const [otro, setOtro] = useState<Record<string, string>>({});
   const [ocupadas, setOcupadas] = useState<Set<string>>(new Set());
   const [errores, setErrores] = useState<Record<string, string>>({});
-  const [destello, setDestello] = useState<Set<string>>(new Set());
+  const [aviso, setAviso] = useState("");
   const [lote, setLote] = useState<{ hechas: number; total: number; fallidas: number } | null>(null);
   const detener = useRef(false);
+  const enLote = Boolean(lote && lote.hechas < lote.total);
 
   const cargar = useCallback(async (fresco = false) => {
     setCargando(true);
@@ -95,6 +124,7 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
   }, []);
 
   useEffect(() => { void cargar(); }, [cargar]);
+  useEffect(() => { setPagina(0); }, [filtro, buscar, archivados]);
 
   const visibles = useMemo(() => filas.filter((f) => archivados || f.estadoProducto !== "ARCHIVED"), [filas, archivados]);
   const conteo = useMemo(() => {
@@ -106,82 +136,93 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
     const q = normal(buscar.trim());
     if (!q) return visibles.filter((f) => f.resultado.estado === filtro);
     return visibles.filter((f) =>
-      normal([f.titulo, f.tituloVariante, f.skuShopify, f.resultado.vinculadoA ?? "", ...f.resultado.candidatos.flatMap((c) => [c.sku, c.nombre])].join(" ")).includes(q)
+      normal([f.titulo, ...f.variantes.flatMap((v) => [v.titulo, v.sku]), f.resultado.vinculadoA ?? "", ...f.resultado.candidatos.flatMap((c) => [c.sku, c.nombre])].join(" ")).includes(q)
     );
   }, [visibles, filtro, buscar]);
+  const paginas = Math.max(1, Math.ceil(lista.length / POR_PAGINA));
+  const paginaActual = Math.min(pagina, paginas - 1);
+  const enPagina = lista.slice(paginaActual * POR_PAGINA, (paginaActual + 1) * POR_PAGINA);
   const nombreDeSku = useMemo(() => new Map((vista?.portal ?? []).map((p) => [p.sku, p])), [vista]);
 
   function skuElegido(f: FilaVinculoShopify) {
-    const e = eleccion[f.varianteId] ?? f.resultado.candidatos[0]?.sku ?? OTRO;
-    return e === OTRO ? String(otro[f.varianteId] ?? "").trim().toUpperCase() : e;
+    const e = eleccion[f.clave] ?? f.resultado.candidatos[0]?.sku ?? OTRO;
+    return e === OTRO ? String(otro[f.clave] ?? "").trim().toUpperCase() : e;
   }
 
   async function vincular(f: FilaVinculoShopify, sku: string): Promise<boolean> {
     if (!sku) {
-      setErrores((x) => ({ ...x, [f.varianteId]: "Elige o escribe el SKU del portal." }));
+      setErrores((x) => ({ ...x, [f.clave]: "Elige o escribe el SKU del portal." }));
       return false;
     }
-    setOcupadas((s) => new Set(s).add(f.varianteId));
-    setErrores(({ [f.varianteId]: _quitado, ...resto }) => resto);
+    setOcupadas((s) => new Set(s).add(f.clave));
+    setErrores(({ [f.clave]: _quitado, ...resto }) => resto);
     try {
       const r = await pedir<{ publicacion: { id: string }; skuShopify: string }>("/api/shipping-v2/shopify/vinculos", {
         method: "POST",
-        body: JSON.stringify({ accion: "vincular", sku, productoId: f.productoId, varianteId: f.varianteId }),
+        body: JSON.stringify({ accion: "vincular", sku, productoId: f.productoId, varianteIds: f.variantes.map((v) => v.id) }),
       });
       setFilas((todas) =>
         sinEseSku(
-          todas.map((x) => (x.varianteId === f.varianteId
-            ? { ...x, skuShopify: r.skuShopify, publicacionId: r.publicacion.id, resultado: { ...x.resultado, estado: "vinculado", vinculadoA: sku, skuCorrecto: true, candidatos: [], aviso: undefined } }
+          todas.map((x) => (x.clave === f.clave
+            ? {
+                ...x,
+                publicacionId: r.publicacion.id,
+                variantes: x.variantes.map((v) => ({ ...v, sku: r.skuShopify })),
+                resultado: { ...x.resultado, estado: "vinculado", vinculadoA: sku, skuCorrecto: true, candidatos: [], aviso: undefined },
+              }
             : x)),
           sku,
-          f.varianteId
+          f.productoId
         )
       );
-      setDestello((s) => new Set(s).add(f.varianteId));
+      if (!buscar) setAviso(`${tituloFila(f).slice(0, 60)} → ${sku}. Pasó a Vinculados.`);
       return true;
     } catch (e) {
-      setErrores((x) => ({ ...x, [f.varianteId]: e instanceof Error ? e.message : "No se pudo vincular." }));
+      setErrores((x) => ({ ...x, [f.clave]: e instanceof Error ? e.message : "No se pudo vincular." }));
       return false;
     } finally {
-      setOcupadas((s) => { const n = new Set(s); n.delete(f.varianteId); return n; });
+      setOcupadas((s) => { const n = new Set(s); n.delete(f.clave); return n; });
     }
   }
 
   async function desvincular(f: FilaVinculoShopify) {
     if (!f.publicacionId) return;
-    setOcupadas((s) => new Set(s).add(f.varianteId));
+    setOcupadas((s) => new Set(s).add(f.clave));
     try {
       await pedir("/api/shipping-v2/shopify/vinculos", { method: "POST", body: JSON.stringify({ accion: "desvincular", publicacionId: f.publicacionId }) });
       await cargar();
     } catch (e) {
-      setErrores((x) => ({ ...x, [f.varianteId]: e instanceof Error ? e.message : "No se pudo desvincular." }));
+      setErrores((x) => ({ ...x, [f.clave]: e instanceof Error ? e.message : "No se pudo desvincular." }));
     } finally {
-      setOcupadas((s) => { const n = new Set(s); n.delete(f.varianteId); return n; });
+      setOcupadas((s) => { const n = new Set(s); n.delete(f.clave); return n; });
     }
   }
 
   async function vincularSeguros() {
     const pendientes = lista.filter((f) => f.resultado.estado === "seguro" && f.resultado.candidatos[0]);
     detener.current = false;
+    setAviso("");
     let hechas = 0;
     let fallidas = 0;
     setLote({ hechas, total: pendientes.length, fallidas });
-    const usados = new Set<string>();
+    const usados = new Map<string, string>();
     for (const f of pendientes) {
       if (detener.current) break;
       const sku = f.resultado.candidatos[0].sku;
-      if (usados.has(sku)) {
+      // Un SKU solo va con un producto: si ya se usó con otro en esta tanda, esa fila queda para revisar.
+      if (usados.has(sku) && usados.get(sku) !== f.productoId) {
         hechas++;
         setLote({ hechas, total: pendientes.length, fallidas });
         continue;
       }
-      usados.add(sku);
+      usados.set(sku, f.productoId);
       const ok = await vincular(f, sku);
       hechas++;
       if (!ok) fallidas++;
       setLote({ hechas, total: pendientes.length, fallidas });
     }
-    setLote((l) => (l && !l.fallidas ? null : l));
+    setAviso(`${hechas - fallidas} vinculados${fallidas ? ` · ${fallidas} con error (siguen en la lista con el motivo)` : ""}.`);
+    setLote(null);
   }
 
   if (cargando && !vista) {
@@ -200,6 +241,18 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
     );
   }
 
+  const paginacion = lista.length > POR_PAGINA ? (
+    <span className="flex items-center gap-1 text-[12px] text-[#8F908A]">
+      <button type="button" className={`${boton} px-1.5`} disabled={paginaActual === 0} onClick={() => setPagina(paginaActual - 1)} aria-label="Página anterior">
+        <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+      {paginaActual * POR_PAGINA + 1}–{Math.min(lista.length, (paginaActual + 1) * POR_PAGINA)} de {lista.length}
+      <button type="button" className={`${boton} px-1.5`} disabled={paginaActual >= paginas - 1} onClick={() => setPagina(paginaActual + 1)} aria-label="Página siguiente">
+        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+    </span>
+  ) : null;
+
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -210,7 +263,8 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
               type="button"
               role="tab"
               aria-selected={!buscar && filtro === e}
-              onClick={() => { setFiltro(e); setBuscar(""); }}
+              title={AYUDA[e]}
+              onClick={() => { setFiltro(e); setBuscar(""); setAviso(""); }}
               className={`h-8 px-3 text-[12.5px] font-semibold ${i ? "border-l border-[#3A3B35]" : ""} ${!buscar && filtro === e ? "bg-[#D7FF4F] font-bold text-[#141510]" : "bg-[#151515] text-[#B4B5AC]"}`}
             >
               {ETIQUETA[e]} · {conteo[e]}
@@ -221,60 +275,61 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6F706B]" aria-hidden="true" />
           <input value={buscar} onChange={(e) => setBuscar(e.target.value)} placeholder="Título o SKU" className={`${input} h-8 pl-7`} />
         </label>
-        <label className="flex items-center gap-1.5 text-[12px] text-[#B4B5AC]">
+        <label className="flex items-center gap-1.5 text-[12px] text-[#B4B5AC]" title="Productos archivados en Shopify (no se venden)">
           <input type="checkbox" checked={archivados} onChange={(e) => setArchivados(e.target.checked)} className="accent-[#D7FF4F]" />
           Archivados
         </label>
         <span className="ml-auto flex items-center gap-2">
+          {paginacion}
           {!buscar && filtro === "seguro" && conteo.seguro ? (
-            lote && lote.hechas < lote.total ? (
+            enLote ? (
               <button type="button" className={boton} onClick={() => { detener.current = true; }}>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {lote.hechas}/{lote.total} · Detener
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> {lote?.hechas}/{lote?.total} · Detener
               </button>
             ) : (
-              <button type="button" className={botonPrincipal} onClick={vincularSeguros} disabled={ocupadas.size > 0} title="Vincula todos los seguros de esta lista y deja en Shopify el SKU del portal">
-                <Check className="h-3.5 w-3.5" aria-hidden="true" /> Vincular {lista.length}
+              <button type="button" className={botonPrincipal} onClick={vincularSeguros} disabled={ocupadas.size > 0} title="Vincula TODOS los seguros (todas las páginas) y deja en Shopify el SKU del portal">
+                <Check className="h-3.5 w-3.5" aria-hidden="true" /> Vincular los {lista.length}
               </button>
             )
           ) : null}
-          <button type="button" className={boton} onClick={() => cargar(true)} disabled={cargando || Boolean(lote && lote.hechas < lote.total)} title="Volver a leer Shopify">
+          <button type="button" className={boton} onClick={() => cargar(true)} disabled={cargando || enLote} title="Volver a leer Shopify">
             <RefreshCw className={`h-3.5 w-3.5 ${cargando ? "animate-spin" : ""}`} aria-hidden="true" />
           </button>
         </span>
       </div>
 
-      {lote && lote.hechas >= lote.total && lote.fallidas ? (
-        <p className="rounded-lg border border-[#FF914D]/35 bg-[#FF914D]/10 px-3 py-1.5 text-[12px] text-[#FFB07A]">
-          {lote.total - lote.fallidas} vinculados · {lote.fallidas} con error (quedan en la lista con el motivo).
-        </p>
-      ) : null}
+      {!buscar ? <p className="text-[11.5px] text-[#8F908A]">{AYUDA[filtro]}</p> : null}
+      {aviso ? <p className="rounded-lg border border-[#7BE495]/30 bg-[#7BE495]/10 px-3 py-1.5 text-[12px] text-[#9FEFB3] animate-[sg-entrada_160ms_ease-out]">{aviso}</p> : null}
 
       <div className="overflow-hidden rounded-lg border border-[#2E2F28] bg-[#171814]">
-        {!lista.length ? (
-          <p className="px-3 py-3 text-[12.5px] text-[#8F908A]">{buscar ? "Nada coincide." : filtro === "vinculado" ? "Aún no hay vínculos." : "Nada en esta lista."}</p>
+        {!enPagina.length ? (
+          <p className="px-3 py-3 text-[12.5px] text-[#8F908A]">{buscar ? "Nada coincide." : filtro === "vinculado" ? "Aún no hay vínculos." : "Nada pendiente aquí. ✓"}</p>
         ) : (
           <ol className="divide-y divide-[#24251F]">
-            {lista.slice(0, 300).map((f) => {
+            {enPagina.map((f) => {
               const r = f.resultado;
-              const ocupada = ocupadas.has(f.varianteId);
-              const elegido = eleccion[f.varianteId] ?? r.candidatos[0]?.sku ?? OTRO;
+              const ocupada = ocupadas.has(f.clave);
+              const elegido = eleccion[f.clave] ?? r.candidatos[0]?.sku ?? OTRO;
               const candidato = r.candidatos.find((c) => c.sku === elegido);
               const vinculado = r.estado === "vinculado";
               const portal = vinculado ? nombreDeSku.get(r.vinculadoA ?? "") : undefined;
+              const skus = Array.from(new Set(f.variantes.map((v) => v.sku).filter(Boolean)));
+              const stock = stockFila(f);
+              const detalleVariantes = f.variantes.length > 1 ? f.variantes.map((v) => `${v.titulo || "Variante"} · ${v.sku || "sin SKU"} · stock ${v.stock ?? "?"}`).join("\n") : undefined;
               return (
-                <li key={f.varianteId} className={`grid gap-2 px-3 py-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center ${destello.has(f.varianteId) ? "animate-[sg-destello_600ms_ease-out]" : ""}`}>
+                <li key={f.clave} className="grid gap-2 px-3 py-2 animate-[sg-entrada_160ms_ease-out] md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] md:items-center">
                   {/* Shopify */}
                   <div className="min-w-0">
-                    <a href={f.urlAdmin} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-1 text-[12.5px] font-semibold text-[#E6E6E1] hover:text-[#D7FF4F]" title="Abrir en Shopify">
-                      <span className="truncate">{f.titulo}{f.tituloVariante ? ` · ${f.tituloVariante}` : ""}</span>
+                    <a href={f.urlAdmin} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-1 text-[12.5px] font-semibold text-[#E6E6E1] hover:text-[#D7FF4F]" title={detalleVariantes ?? "Abrir en Shopify"}>
+                      <span className="truncate">{tituloFila(f)}</span>
                       <ExternalLink className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
                     </a>
                     <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-[#8F908A]">
-                      <span className="font-mono text-[#B4B5AC]">{f.skuShopify || "sin SKU"}</span>
+                      <span className="font-mono text-[#B4B5AC]">{skus.join(", ") || "sin SKU"}</span>
                       <span className={`${chip} ${TONO[f.indicador.tono]}`} title={f.indicador.detalle}>{f.indicador.etiqueta}</span>
-                      {dinero(f.precio)}
-                      {f.stock !== null ? <span>· stock {f.stock}</span> : null}
-                      {f.vendeSinStock ? <span className={`${chip} ${TONO.naranja}`} title="En Shopify está encendido «Continuar vendiendo cuando esté agotado»: se puede comprar con stock 0">Vende sin stock</span> : null}
+                      {rangoPrecio(f)}
+                      {stock !== null ? <span title={detalleVariantes}>· stock {stock}</span> : null}
+                      {f.variantes.some((v) => v.vendeSinStock) ? <span className={`${chip} ${TONO.naranja}`} title="En Shopify está encendido «Continuar vendiendo cuando esté agotado»: se puede comprar con stock 0">Vende sin stock</span> : null}
                     </div>
                   </div>
 
@@ -288,17 +343,12 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
                         </div>
                         <div className="mt-0.5 text-[11px] text-[#8F908A]">
                           {r.skuCorrecto ? "SKU igual en Shopify" : <span className="text-[#FFB07A]">SKU pendiente en Shopify</span>}
-                          {portal ? ` · ${dinero(portal.precio)} · stock ${portal.stock}` : ""}
+                          {portal ? ` · portal ${dinero(portal.precio)} · stock ${portal.stock}` : ""}
                         </div>
                       </div>
                     ) : (
                       <div className="space-y-1">
-                        <select
-                          value={elegido}
-                          onChange={(e) => setEleccion((x) => ({ ...x, [f.varianteId]: e.target.value }))}
-                          className={input}
-                          disabled={ocupada}
-                        >
+                        <select value={elegido} onChange={(e) => setEleccion((x) => ({ ...x, [f.clave]: e.target.value }))} className={input} disabled={ocupada}>
                           {r.candidatos.map((c) => (
                             <option key={c.sku} value={c.sku}>{`${c.sku} · ${c.nombre.slice(0, 60)} · ${dinero(c.precio) || "s/p"} · stock ${c.stock}`}</option>
                           ))}
@@ -307,8 +357,8 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
                         {elegido === OTRO ? (
                           <input
                             list="skus-portal"
-                            value={otro[f.varianteId] ?? ""}
-                            onChange={(e) => setOtro((x) => ({ ...x, [f.varianteId]: e.target.value }))}
+                            value={otro[f.clave] ?? ""}
+                            onChange={(e) => setOtro((x) => ({ ...x, [f.clave]: e.target.value }))}
                             placeholder="LAP-000123"
                             className={`${input} font-mono`}
                             disabled={ocupada}
@@ -321,7 +371,7 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
                         ) : null}
                       </div>
                     )}
-                    {errores[f.varianteId] ? <p className="mt-1 text-[11px] text-[#FF9C9C] animate-[sg-sacudir_300ms_ease-out]">{errores[f.varianteId]}</p> : null}
+                    {errores[f.clave] ? <p className="mt-1 text-[11px] text-[#FF9C9C] animate-[sg-sacudir_300ms_ease-out]">{errores[f.clave]}</p> : null}
                   </div>
 
                   {/* Acciones */}
@@ -341,9 +391,9 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
                       <button
                         type="button"
                         className={r.estado === "seguro" ? botonPrincipal : boton}
-                        disabled={ocupada || Boolean(lote && lote.hechas < lote.total)}
+                        disabled={ocupada || enLote}
                         onClick={() => vincular(f, skuElegido(f))}
-                        title={skuElegido(f) && skuElegido(f) !== f.skuShopify.toUpperCase() ? `Vincula y deja ${skuElegido(f)} como SKU en Shopify` : "Vincular"}
+                        title={skuElegido(f) ? `Vincula${f.variantes.length > 1 ? ` las ${f.variantes.length} variantes` : ""} y deja ${skuElegido(f)} como SKU en Shopify` : "Vincular"}
                       >
                         {ocupada ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Check className="h-3.5 w-3.5" aria-hidden="true" />} Vincular
                       </button>
@@ -354,7 +404,14 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
             })}
           </ol>
         )}
-        {lista.length > 300 ? <p className="border-t border-[#24251F] px-3 py-1.5 text-[11.5px] text-[#8F908A]">Mostrando 300 de {lista.length}. Usa el buscador para encontrar el resto.</p> : null}
+      </div>
+
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[11px] text-[#6F706B]">
+          Leído {vista ? new Date(vista.leidoEn).toLocaleTimeString("es-EC", { hour: "2-digit", minute: "2-digit" }) : ""} ·{" "}
+          <Link href="/shipping-v2/anuncios" className="hover:text-[#D7FF4F]">Volver a Anuncios</Link>
+        </p>
+        {paginacion}
       </div>
 
       <datalist id="skus-portal">
@@ -362,10 +419,6 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
           <option key={p.sku} value={p.sku}>{`${p.nombre.slice(0, 70)} · ${dinero(p.precio)} · stock ${p.stock}`}</option>
         ))}
       </datalist>
-      <p className="text-[11px] text-[#6F706B]">
-        Leído {vista ? new Date(vista.leidoEn).toLocaleTimeString("es-EC", { hour: "2-digit", minute: "2-digit" }) : ""} ·{" "}
-        <Link href="/shipping-v2/anuncios" className="hover:text-[#D7FF4F]">Volver a Anuncios</Link>
-      </p>
     </div>
   );
 }

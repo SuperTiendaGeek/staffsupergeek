@@ -47,7 +47,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: true, data: { publicacion } });
     }
     const resultado = await vincularShopify(
-      { sku: String(body.sku ?? ""), productoId: String(body.productoId ?? ""), varianteId: String(body.varianteId ?? "") },
+      {
+        sku: String(body.sku ?? ""),
+        productoId: String(body.productoId ?? ""),
+        varianteIds: (Array.isArray(body.varianteIds) ? body.varianteIds : [body.varianteId]).map((v: unknown) => String(v ?? "")).filter(Boolean).slice(0, 100),
+      },
       { actor: a.actor, access: a.access }
     );
     return NextResponse.json({ success: true, data: resultado });

@@ -50,7 +50,7 @@ export type FichaPublicacion = {
    * Solo en el canal Shopify (30-nov-2026): el producto vinculado. Sin
    * productoId = "Sin vincular". El estado en vivo lo lee la tarjeta aparte.
    */
-  shopify?: { productoId: string; varianteId: string; urlAdmin: string };
+  shopify?: { productoId: string; varianteIds: string[]; urlAdmin: string };
 };
 
 const CASILLAS_CANAL: Array<{
@@ -85,9 +85,9 @@ export function resumenPublicaciones(
   publicaciones: readonly Publicacion[],
   opciones: { tiendaShopify?: string } = {}
 ): FichaPublicacion[] {
-  const shopify = (p?: Pick<Publicacion, "idCanal" | "varianteIdCanal">) => ({
+  const shopify = (p?: Pick<Publicacion, "idCanal" | "variantesIdCanal">) => ({
     productoId: p?.idCanal ?? "",
-    varianteId: p?.varianteIdCanal ?? "",
+    varianteIds: p?.variantesIdCanal ?? [],
     urlAdmin: p?.idCanal ? urlAdminProducto(opciones.tiendaShopify ?? "", p.idCanal) : "",
   });
   const delGestor: FichaPublicacion[] = publicaciones

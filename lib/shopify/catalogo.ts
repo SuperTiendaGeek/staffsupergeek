@@ -175,13 +175,14 @@ export async function variantesConSkuShopify(skuBuscado: string): Promise<Array<
 // ─── Escritura: SKU de una variante ──────────────────────────────────────────
 
 /**
- * Cambia el SKU de UNA variante (vive en su inventoryItem). Solo toca el SKU:
- * precio, stock, estado y canales quedan como están. Devuelve el SKU que
- * quedó en Shopify.
+ * Cambia el SKU de una o varias variantes de UN producto (vive en su
+ * inventoryItem), en una sola llamada. Solo toca el SKU: precio, stock,
+ * estado y canales quedan como están. Devuelve el SKU que quedó en Shopify.
  */
-export async function cambiarSkuVarianteShopify(input: { productoId: string; varianteId: string; sku: string }): Promise<string> {
+export async function cambiarSkuVariantesShopify(input: { productoId: string; varianteIds: string[]; sku: string }): Promise<string> {
   const sku = normalizarSku(input.sku);
   if (!sku) throw new ErrorShopify("Falta el SKU.", "usuario");
+  if (!input.varianteIds.length) throw new ErrorShopify("Falta la variante.", "usuario");
   const datos = await shopifyGraphQL<{
     productVariantsBulkUpdate: { productVariants: Array<{ id: string; sku: string | null }> | null; userErrors: Array<{ field?: string[]; message: string }> };
   }>(
@@ -191,16 +192,16 @@ export async function cambiarSkuVarianteShopify(input: { productoId: string; var
         userErrors { field message }
       }
     }`,
-    { productId: input.productoId, variants: [{ id: input.varianteId, inventoryItem: { sku } }] },
+    { productId: input.productoId, variants: input.varianteIds.map((id) => ({ id, inventoryItem: { sku } })) },
     // Una mutación no se repite a ciegas: si falla, la persona decide.
     { intentos: 2 }
   );
   const r = datos.productVariantsBulkUpdate;
   if (r.userErrors?.length) throw new ErrorShopify(`Shopify no cambió el SKU: ${textoErrores(r.userErrors)}`, "usuario");
-  const quedo = r.productVariants?.find((v) => v.id === input.varianteId)?.sku ?? "";
-  if (normalizarSku(quedo) !== sku) throw new ErrorShopify("Shopify no confirmó el SKU nuevo.", "graphql");
+  const quedaron = new Map((r.productVariants ?? []).map((v) => [v.id, normalizarSku(v.sku)]));
+  if (!input.varianteIds.every((id) => quedaron.get(id) === sku)) throw new ErrorShopify("Shopify no confirmó el SKU nuevo.", "graphql");
   if (cache) {
-    for (const p of cache.productos) for (const v of p.variantes) if (v.id === input.varianteId) v.sku = quedo;
+    for (const p of cache.productos) for (const v of p.variantes) if (input.varianteIds.includes(v.id)) v.sku = sku;
   }
-  return quedo;
+  return sku;
 }

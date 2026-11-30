@@ -1,14 +1,15 @@
 import "server-only";
 
-// Shopify ↔ portal: la pantalla "Vincular Shopify" y el indicador de la ficha
-// (30-nov-2026). Junta el catálogo de Shopify (catalogo.ts), los SKU del
+// Shopify ↔ portal: la pantalla "Anuncios → Shopify" y el indicador de la
+// ficha (30-nov-2026). Junta el catálogo de Shopify (catalogo.ts), los SKU del
 // portal y los vínculos guardados (Shipping Publicaciones, vía
-// shipping-v2/airtable.ts) y aplica el emparejador puro (emparejar.ts).
+// shipping-v2/airtable.ts) y aplica las reglas puras (emparejar.ts, filas.ts).
 //
-// Vincular = 1) corregir el SKU de la variante en Shopify al del portal (si
-// hace falta) y 2) guardar los IDs en el anuncio de Shopify del SKU. En ese
-// orden: si lo segundo falla, al volver a cargar la variante ya tiene el SKU
-// del portal y aparece como "seguro", así que nada queda a medias sin verse.
+// Un SKU del portal va con UN producto de Shopify y puede cubrir varias de sus
+// variantes (los colores de ACC-000142). Vincular = 1) dejar en Shopify el SKU
+// del portal en esas variantes y 2) guardar los IDs en el anuncio de Shopify
+// del SKU. En ese orden: si lo segundo falla, al recargar las variantes ya
+// tienen el SKU del portal y aparecen como "Seguros"; nada queda a medias sin verse.
 
 import {
   getShippingV2ItemsDelSku,
@@ -21,24 +22,16 @@ import {
 import type { Publicacion } from "@/lib/shipping-v2/publicaciones";
 import type { ShippingV2AccessContext } from "@/types/shipping-v2";
 import { configShopify } from "./config";
-import { cambiarSkuVarianteShopify, leerCatalogoShopify, leerProductoShopify, variantesConSkuShopify, type ProductoShopify, type VarianteShopify } from "./catalogo";
-import { contarEstados, emparejarCatalogo, type EstadoEmparejamiento, type ResultadoEmparejamiento, type VinculoExistente } from "./emparejar";
+import { cambiarSkuVariantesShopify, leerCatalogoShopify, leerProductoShopify, variantesConSkuShopify, type ProductoShopify } from "./catalogo";
+import { emparejarCatalogo, type EstadoEmparejamiento, type ResultadoEmparejamiento, type VinculoExistente } from "./emparejar";
+import { agruparFilas, type FilaAgrupada } from "./filas";
 import { estadoEnElCanal, indicadorShopify, mismoSku, normalizarSku, urlAdminProducto, type EstadoProductoShopify, type IndicadorShopify } from "./reglas";
 
-export type FilaVinculoShopify = {
-  productoId: string;
-  varianteId: string;
-  titulo: string;
-  tituloVariante: string;
-  skuShopify: string;
-  precio: number | null;
-  stock: number | null;
-  vendeSinStock: boolean;
+export type FilaVinculoShopify = FilaAgrupada & {
   estadoProducto: EstadoProductoShopify;
   indicador: IndicadorShopify;
   urlAdmin: string;
-  resultado: ResultadoEmparejamiento;
-  /** Anuncio del portal que guarda el vínculo (si está vinculada). */
+  /** Anuncio del portal que guarda el vínculo (si alguna variante de la fila está vinculada). */
   publicacionId?: string;
 };
 
@@ -56,19 +49,15 @@ function vinculosGuardados(publicaciones: Publicacion[], catalogo: ProductoShopi
   const lista: Array<VinculoExistente & { publicacionId: string }> = [];
   for (const p of publicaciones) {
     if (p.alcance !== "Producto" || !p.idCanal) continue;
-    let varianteId = p.varianteIdCanal ?? "";
+    let variantes = p.variantesIdCanal ?? [];
     // Un vínculo hecho a mano solo con el producto vale si ese producto tiene una sola variante.
-    if (!varianteId) {
+    if (!variantes.length) {
       const producto = catalogo.find((x) => x.id === p.idCanal);
-      if (producto?.variantes.length === 1) varianteId = producto.variantes[0].id;
+      if (producto?.variantes.length === 1) variantes = [producto.variantes[0].id];
     }
-    if (varianteId) lista.push({ sku: p.sku, productoId: p.idCanal, varianteId, publicacionId: p.id });
+    for (const varianteId of variantes) lista.push({ sku: p.sku, productoId: p.idCanal, varianteId, publicacionId: p.id });
   }
   return lista;
-}
-
-function tituloParaEmparejar(producto: ProductoShopify, variante: VarianteShopify) {
-  return variante.titulo && producto.variantes.length > 1 ? `${producto.titulo} · ${variante.titulo}` : producto.titulo;
 }
 
 export async function vistaVinculosShopify(opciones: { fresco?: boolean } = {}): Promise<VistaVinculosShopify> {
@@ -79,34 +68,47 @@ export async function vistaVinculosShopify(opciones: { fresco?: boolean } = {}):
   ]);
   const vinculos = vinculosGuardados(publicaciones, catalogo);
   const publicacionDeVariante = new Map(vinculos.map((v) => [v.varianteId, v.publicacionId]));
-  const pares = catalogo.flatMap((producto) => producto.variantes.map((variante) => ({ producto, variante })));
   const resultados = emparejarCatalogo(
-    pares.map(({ producto, variante }) => ({ productoId: producto.id, varianteId: variante.id, titulo: tituloParaEmparejar(producto, variante), sku: variante.sku, precio: variante.precio })),
+    catalogo.flatMap((producto) =>
+      producto.variantes.map((variante) => ({
+        productoId: producto.id,
+        varianteId: variante.id,
+        titulo: variante.titulo && producto.variantes.length > 1 ? `${producto.titulo} · ${variante.titulo}` : producto.titulo,
+        sku: variante.sku,
+        precio: variante.precio,
+      }))
+    ),
     productos,
     vinculos
   );
+  const resultadoDe = new Map<string, ResultadoEmparejamiento>(resultados.map((r) => [r.varianteId, r]));
+  const porId = new Map(catalogo.map((p) => [p.id, p]));
   const { tienda } = configShopify();
-  const filas: FilaVinculoShopify[] = pares.map(({ producto, variante }, i) => ({
-    productoId: producto.id,
-    varianteId: variante.id,
-    titulo: producto.titulo,
-    tituloVariante: producto.variantes.length > 1 ? variante.titulo : "",
-    skuShopify: variante.sku,
-    precio: variante.precio,
-    stock: variante.stock,
-    vendeSinStock: variante.vendeSinStock,
-    estadoProducto: producto.estado,
-    indicador: indicadorShopify({ status: producto.estado, enTiendaOnline: producto.enTiendaOnline }),
-    urlAdmin: urlAdminProducto(tienda, producto.id),
-    resultado: resultados[i],
-    publicacionId: publicacionDeVariante.get(variante.id),
-  }));
+
+  const filas: FilaVinculoShopify[] = agruparFilas(
+    catalogo.map((p) => ({
+      id: p.id,
+      titulo: p.titulo,
+      variantes: p.variantes.map((v) => ({ id: v.id, titulo: v.titulo, sku: v.sku, precio: v.precio, stock: v.stock, vendeSinStock: v.vendeSinStock, inventarioId: v.inventarioId })),
+    })),
+    (id) => resultadoDe.get(id)!
+  ).map((fila) => {
+    const producto = porId.get(fila.productoId)!;
+    return {
+      ...fila,
+      estadoProducto: producto.estado,
+      indicador: indicadorShopify({ status: producto.estado, enTiendaOnline: producto.enTiendaOnline }),
+      urlAdmin: urlAdminProducto(tienda, producto.id),
+      publicacionId: fila.variantes.map((v) => publicacionDeVariante.get(v.id)).find(Boolean),
+    };
+  });
+
+  const conteo: Record<EstadoEmparejamiento, number> = { vinculado: 0, seguro: 0, revisar: 0, sin_candidato: 0 };
+  for (const f of filas) if (f.estadoProducto !== "ARCHIVED") conteo[f.resultado.estado]++;
   return {
     filas,
-    conteo: contarEstados(resultados.filter((_, i) => pares[i].producto.estado !== "ARCHIVED")),
-    portal: productos
-      .map((p) => ({ sku: p.sku, nombre: p.nombre, precio: p.precio, stock: p.stock }))
-      .sort((a, b) => a.sku.localeCompare(b.sku)),
+    conteo,
+    portal: productos.map((p) => ({ sku: p.sku, nombre: p.nombre, precio: p.precio, stock: p.stock })).sort((a, b) => a.sku.localeCompare(b.sku)),
     leidoEn: new Date().toISOString(),
   };
 }
@@ -117,53 +119,55 @@ export type ResultadoVincular = {
   skuCorregido: boolean;
 };
 
-/** Vincula una variante de Shopify con un SKU del portal y deja en Shopify el SKU del portal. */
+/** Vincula una o varias variantes de UN producto de Shopify con un SKU del portal y deja en Shopify el SKU del portal. */
 export async function vincularShopify(
-  input: { sku: string; productoId: string; varianteId: string },
+  input: { sku: string; productoId: string; varianteIds: string[] },
   options: { actor: string; access: ShippingV2AccessContext }
 ): Promise<ResultadoVincular> {
   const sku = normalizarSku(input.sku);
   if (!sku) throw new Error("Falta el SKU del portal.");
+  const ids = Array.from(new Set(input.varianteIds.filter(Boolean)));
+  if (!ids.length) throw new Error("Falta la variante de Shopify.");
 
   // Lo que hay HOY en Shopify (no el caché): el SKU pudo cambiar desde que se abrió la pantalla.
   const producto = await leerProductoShopify(input.productoId);
   if (!producto) throw new Error("Ese producto ya no existe en Shopify.");
-  const variante = producto.variantes.find((v) => v.id === input.varianteId);
-  if (!variante) throw new Error("Esa variante ya no existe en Shopify.");
+  const variantes = producto.variantes.filter((v) => ids.includes(v.id));
+  if (variantes.length !== ids.length) throw new Error("Alguna variante ya no existe en Shopify. Actualiza la pantalla.");
 
-  // Antes de tocar Shopify: el SKU existe en el portal y no está vinculado a otra variante.
+  // Antes de tocar Shopify: el SKU existe en el portal y no está vinculado a OTRO producto.
   const [delSku, unidades] = await Promise.all([getShippingV2PublicacionesDeSku(sku), getShippingV2ItemsDelSku(sku, options.access)]);
   if (!unidades.length) throw new Error(`${sku} no existe en el portal.`);
   const anuncio = delSku.find((p) => p.canal === "Shopify" && p.alcance === "Producto");
-  if (anuncio?.varianteIdCanal && anuncio.varianteIdCanal !== variante.id) {
+  if (anuncio?.idCanal && anuncio.idCanal !== producto.id) {
     throw new Error(`${sku} ya está vinculado a otro producto de Shopify. Desvincúlalo primero.`);
   }
 
+  const porCorregir = variantes.filter((v) => !mismoSku(v.sku, sku));
   let skuAntes: string | undefined;
-  let skuShopify = variante.sku;
-  if (!mismoSku(variante.sku, sku)) {
-    // Ningún otro producto de Shopify debe quedar con el mismo SKU.
-    const otro = (await variantesConSkuShopify(sku)).find((v) => v.id !== variante.id);
+  if (porCorregir.length) {
+    // Ningún OTRO producto de Shopify debe quedar con el mismo SKU (las variantes del mismo producto sí lo comparten).
+    const otro = (await variantesConSkuShopify(sku)).find((v) => v.productoId !== producto.id);
     if (otro) throw new Error(`En Shopify, «${otro.titulo}» ya tiene el SKU ${sku}. Corrígelo o vincula ese producto.`);
-    skuAntes = variante.sku;
-    skuShopify = await cambiarSkuVarianteShopify({ productoId: producto.id, varianteId: variante.id, sku });
+    skuAntes = Array.from(new Set(porCorregir.map((v) => v.sku.trim()).filter(Boolean))).join(", ");
+    await cambiarSkuVariantesShopify({ productoId: producto.id, varianteIds: porCorregir.map((v) => v.id), sku });
   }
 
   const publicacion = await guardarVinculoShopifyShippingV2(
     {
       sku,
       productoId: producto.id,
-      varianteId: variante.id,
-      inventarioId: variante.inventarioId,
+      varianteIds: variantes.map((v) => v.id),
+      inventarioIds: variantes.map((v) => v.inventarioId).filter(Boolean),
       titulo: producto.titulo,
-      precio: variante.precio,
+      precio: variantes[0]?.precio ?? null,
       enlace: producto.urlPublica,
       estadoCanal: estadoEnElCanal({ status: producto.estado, enTiendaOnline: producto.enTiendaOnline }),
       skuAntes,
     },
     options
   );
-  return { publicacion, skuShopify, skuCorregido: skuAntes !== undefined };
+  return { publicacion, skuShopify: sku, skuCorregido: porCorregir.length > 0 };
 }
 
 /** Quita el vínculo. El SKU que quedó en Shopify no se revierte (es el del portal). */
@@ -178,29 +182,36 @@ export type EstadoShopifyFicha = {
   urlAdmin: string;
   urlPublica: string;
   titulo: string;
-  sku: string;
+  /** SKU distintos de las variantes vinculadas. */
+  skus: string[];
   precio: number | null;
+  /** Suma de las variantes vinculadas (todos los colores). */
   stock: number | null;
+  variantes: number;
   vendeSinStock: boolean;
   actualizadoEn: string;
 };
 
 /** Estado en vivo de un producto vinculado (para la tarjeta "Publicaciones"). */
-export async function estadoShopifyParaFicha(productoId: string, varianteId?: string): Promise<EstadoShopifyFicha> {
+export async function estadoShopifyParaFicha(productoId: string, varianteIds: string[] = []): Promise<EstadoShopifyFicha> {
   const { tienda } = configShopify();
   const urlAdmin = urlAdminProducto(tienda, productoId);
   const producto = await leerProductoShopify(productoId);
-  if (!producto) return { indicador: indicadorShopify(null), urlAdmin, urlPublica: "", titulo: "", sku: "", precio: null, stock: null, vendeSinStock: false, actualizadoEn: "" };
-  const variante = producto.variantes.find((v) => v.id === varianteId) ?? (producto.variantes.length === 1 ? producto.variantes[0] : undefined);
+  if (!producto) return { indicador: indicadorShopify(null), urlAdmin, urlPublica: "", titulo: "", skus: [], precio: null, stock: null, variantes: 0, vendeSinStock: false, actualizadoEn: "" };
+  const elegidas = producto.variantes.filter((v) => varianteIds.includes(v.id));
+  const variantes = elegidas.length ? elegidas : producto.variantes;
+  const precios = variantes.map((v) => v.precio).filter((p): p is number => p !== null);
+  const stocks = variantes.map((v) => v.stock).filter((s): s is number => s !== null);
   return {
     indicador: indicadorShopify({ status: producto.estado, enTiendaOnline: producto.enTiendaOnline }),
     urlAdmin,
     urlPublica: producto.urlPublica,
     titulo: producto.titulo,
-    sku: variante?.sku ?? "",
-    precio: variante?.precio ?? null,
-    stock: variante ? variante.stock : producto.stockTotal,
-    vendeSinStock: variante ? variante.vendeSinStock : producto.variantes.some((v) => v.vendeSinStock),
+    skus: Array.from(new Set(variantes.map((v) => v.sku.trim()).filter(Boolean))),
+    precio: precios.length ? Math.min(...precios) : null,
+    stock: stocks.length ? stocks.reduce((a, b) => a + b, 0) : null,
+    variantes: variantes.length,
+    vendeSinStock: variantes.some((v) => v.vendeSinStock),
     actualizadoEn: producto.actualizadoEn,
   };
 }
