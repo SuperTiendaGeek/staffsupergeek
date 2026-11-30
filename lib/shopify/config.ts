@@ -10,12 +10,15 @@ import "server-only";
 //   SHOPIFY_API_VERSION=2026-10             versión fija de la API Admin GraphQL
 //   SHOPIFY_CLIENT_ID, SHOPIFY_CLIENT_SECRET
 //   SHOPIFY_PUBLICACION_TIENDA_ONLINE       (opcional) Publication ID del canal Online Store
+//   SHOPIFY_SUCURSAL_TIENDA                 (opcional) Location ID que recibe el stock (Otavalo)
 //
 // El token se pide con client_credentials (dura ~24 h, sin refresh token) y
 // vive solo en memoria del servidor: ver cliente.ts.
 
 /** Canal "Online Store" de SUPER TIENDA GEEK (verificado por API el 30-oct-2026). */
 const PUBLICACION_TIENDA_ONLINE = "gid://shopify/Publication/134449791225";
+/** Sucursal "Calle Vicente Ramón Roca & Calle Cristóbal Colón" (Otavalo): recibe el stock del portal (dueño, 30-nov-2026). */
+const SUCURSAL_TIENDA = "gid://shopify/Location/77488357625";
 
 export type ConfigShopify = {
   configurado: boolean;
@@ -27,6 +30,7 @@ export type ConfigShopify = {
   clientId: string;
   clientSecret: string;
   publicacionTiendaOnline: string;
+  sucursalTienda: string;
 };
 
 function leer(nombre: string) {
@@ -46,6 +50,7 @@ export function configShopify(): ConfigShopify {
     clientId,
     clientSecret,
     publicacionTiendaOnline: leer("SHOPIFY_PUBLICACION_TIENDA_ONLINE") || PUBLICACION_TIENDA_ONLINE,
+    sucursalTienda: leer("SHOPIFY_SUCURSAL_TIENDA") || SUCURSAL_TIENDA,
   };
 }
 

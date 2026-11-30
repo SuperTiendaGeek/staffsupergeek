@@ -300,6 +300,7 @@ import {
 } from "@/lib/shipping-v2/publicaciones";
 import { iaAnunciosDisponible } from "@/lib/shipping-v2/ia-anuncios-servidor";
 import type { ProductoPortal } from "@/lib/shopify/emparejar";
+import type { RegistroPortalShopify } from "@/lib/shopify/sincronizar";
 import {
   diferenciaCuadre,
   estadoTrasCuadre,
@@ -12265,6 +12266,53 @@ export async function guardarVinculoShopifyShippingV2(
     if (!guardada) throw new Error("Airtable no devolvió el anuncio.");
     return guardada;
   });
+}
+
+// ─── Shopify etapa 2: lo que la sincronización lee y escribe (30-nov-2026) ───
+
+/** Los registros de los SKU (o de todo el inventario) con lo que decide stock y precio para Shopify. */
+export async function getShippingV2RegistrosParaShopify(skus?: string[]): Promise<RegistroPortalShopify[]> {
+  const F = SHIPPING_V2_ITEM_FIELDS;
+  const campos = [F.sku, F.estadoItem, F.categoria, F.cantidad, F.cantidadReservada, F.reservado, F.disponibleVenta, F.recibido, F.requiereInspeccion, "Revisado física/técnicamente", F.precioVentaFinal, F.fechaRegistro];
+  const mapa = (r: AirtableRecord): RegistroPortalShopify => ({
+    id: r.id,
+    sku: normalizeSku(firstString(r.fields[F.sku])),
+    estado: firstString(r.fields[F.estadoItem]),
+    categoria: firstString(r.fields[F.categoria]),
+    cantidad: firstNumber(r.fields[F.cantidad]),
+    cantidadReservada: firstNumber(r.fields[F.cantidadReservada]),
+    reservado: firstBoolean(r.fields[F.reservado]) === true,
+    disponibleVenta: firstBoolean(r.fields[F.disponibleVenta]) === true,
+    recibido: firstBoolean(r.fields[F.recibido]) === true,
+    requiereInspeccion: firstBoolean(r.fields[F.requiereInspeccion]) === true,
+    inspeccionFirmada: firstBoolean(r.fields["Revisado física/técnicamente"]) === true,
+    precio: firstNumber(r.fields[F.precioVentaFinal]),
+    fechaRegistro: firstString(r.fields[F.fechaRegistro]) || undefined,
+  });
+  if (!skus) return (await listRecords(SHIPPING_V2_TABLES.items, { fields: campos })).map(mapa).filter((r) => r.sku);
+  const lista = Array.from(new Set(skus.map((x) => normalizeSku(cleanString(x))).filter(Boolean)));
+  const salida: RegistroPortalShopify[] = [];
+  for (let i = 0; i < lista.length; i += 20) {
+    const formula = `OR(${lista.slice(i, i + 20).map((x) => `UPPER({${F.sku}}) = '${escapeFormulaString(x)}'`).join(", ")})`;
+    salida.push(...(await listRecords(SHIPPING_V2_TABLES.items, { filterByFormula: formula, fields: campos })).map(mapa));
+  }
+  return salida;
+}
+
+/** Tras sincronizar: lo que Shopify muestra ahora, en el anuncio de Shopify del SKU. */
+export async function marcarSincronizadoShopifyShippingV2(cambios: Array<{ publicacionId: string; estadoCanal: "Activo" | "Pausado" | "Cerrado"; precio?: number }>): Promise<void> {
+  const ahora = new Date().toISOString();
+  await patchAirtableRecords(
+    TABLA_PUBLICACIONES,
+    cambios.map((c) => ({
+      id: c.publicacionId,
+      fields: {
+        "Estado en el canal": c.estadoCanal,
+        "Revisado en el canal": ahora,
+        ...(typeof c.precio === "number" ? { "Precio publicado": c.precio } : {}),
+      },
+    }))
+  );
 }
 
 /** Quita el vínculo (el anuncio queda, sin los IDs de Shopify). */
