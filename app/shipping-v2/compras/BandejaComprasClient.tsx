@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import type { FilaBandeja } from "@/lib/compras/servidor";
 import { esCategoriaLicencia } from "@/lib/productos-digitales/compra";
+import { pestanaDeSolicitud, type PestanaCompra as Pestana } from "@/lib/compras/navegacion";
 
 // Bandeja "Por comprar" (auditoría ops, Fase 2). Pantalla de uso diario de
 // quien compra (Maritza, Alexis): filas compactas agrupadas por proveedor
@@ -14,7 +15,6 @@ import { esCategoriaLicencia } from "@/lib/productos-digitales/compra";
 //   · Ya la tenemos: aparta un artículo que ya existe (SKU).
 //   · Cancelar: con motivo; la línea de la orden queda avisada.
 
-type Pestana = "por_comprar" | "en_camino" | "llego" | "cerradas";
 const PESTANAS: Array<{ id: Pestana; label: string }> = [
   { id: "por_comprar", label: "Por comprar" },
   { id: "en_camino", label: "Comprado" },
@@ -23,11 +23,7 @@ const PESTANAS: Array<{ id: Pestana; label: string }> = [
 ];
 
 function pestanaDe(f: FilaBandeja): Pestana {
-  const c = f.situacion.clave;
-  if (c === "esperando_pago" || c === "falta_pedir") return "por_comprar";
-  if (c === "falta_pagar_proveedor" || c === "en_camino") return "en_camino";
-  if (c === "llego") return "llego";
-  return "cerradas";
+  return pestanaDeSolicitud(f.situacion.clave);
 }
 
 const TONO: Record<string, string> = {
@@ -48,9 +44,10 @@ function Anticipo({ f }: { f: FilaBandeja }) {
   return <span className="text-[11px] font-semibold text-[#f0c75e]">Sin anticipo</span>;
 }
 
-export function BandejaComprasClient({ filas, error }: { filas: FilaBandeja[]; error: string }) {
+export function BandejaComprasClient({ filas, error, solicitudId }: { filas: FilaBandeja[]; error: string; solicitudId?: string }) {
   const router = useRouter();
-  const [pestana, setPestana] = useState<Pestana>("por_comprar");
+  const solicitada = filas.find((f) => f.id === solicitudId);
+  const [pestana, setPestana] = useState<Pestana>(() => solicitada ? pestanaDe(solicitada) : "por_comprar");
   const [marcadas, setMarcadas] = useState<Set<string>>(new Set());
   const [confirmar, setConfirmar] = useState<string[] | null>(null);
   const [accion, setAccion] = useState<{ id: string; tipo: "asignar" | "cancelar"; valor: string } | null>(null);
@@ -171,12 +168,15 @@ export function BandejaComprasClient({ filas, error }: { filas: FilaBandeja[]; e
               </div>
               <ul className="divide-y divide-[#2A2B26]">
                 {lista.map((f, i) => (
-                  <li key={f.id} className="animate-[sg-entrada_180ms_ease-out_both]" style={{ animationDelay: `${Math.min(i, 10) * 18}ms` }}>
+                  <li key={f.id} id={`solicitud-${f.id}`} tabIndex={f.id === solicitudId ? -1 : undefined}
+                    className={`scroll-mt-20 animate-[sg-entrada_180ms_ease-out_both] ${f.id === solicitudId ? "bg-[#D7FF4F]/[0.08] ring-1 ring-inset ring-[#D7FF4F]/40" : ""}`}
+                    style={{ animationDelay: `${Math.min(i, 10) * 18}ms` }}>
                     <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 px-3 py-2 sm:grid-cols-[22px_minmax(0,2fr)_minmax(0,1.3fr)_90px_90px_100px_auto]">
                       {pestana === "por_comprar" ? (
                         <input type="checkbox" checked={marcadas.has(f.id)} onChange={() => alternar(f.id)} aria-label={`Marcar ${f.descripcion}`} className="h-4 w-4 accent-[#D7FF4F]" />
                       ) : <span className="text-[10px] text-[#6F706A]">{f.codigo.replace("SOL-", "")}</span>}
                       <div className="min-w-0">
+                        {f.id === solicitudId && <span className="text-[10px] font-semibold text-[#D7FF4F]">{f.codigo}</span>}
                         <p className="truncate text-sm font-semibold text-white" title={f.descripcion}>
                           {f.cantidad > 1 ? <span className="text-[#D7FF4F]">{f.cantidad}× </span> : null}{f.descripcion}
                         </p>

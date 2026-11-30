@@ -32,6 +32,8 @@ import { resumenTrabajos, type TrabajoVisible } from "@/lib/tecnicos/presupuesto
 import type { ResumenPresupuesto } from "@/lib/tecnicos/orden/etapas";
 import { PIEZAS_RETIRADAS } from "@/lib/garantias/reglas";
 import { fechaCorta, textoOrigen, textoPlazo, type OrigenGarantia } from "@/lib/garantias/plazos";
+import { avisoDecisionLinea, seleccionableParaCarga } from "@/lib/tecnicos/presupuesto/presentacion";
+import { enlaceSolicitudCompra } from "@/lib/compras/navegacion";
 import { AvisoNovedadVenta, cerrarNovedadesVendidas, type EstadoAvisoNovedad } from "@/components/shipping-v2/novedades/AvisoNovedadVenta";
 
 type CatServicio = { id: string; nombre: string; descripcion: string | null; costoSugerido: number | null; activo: boolean };
@@ -693,6 +695,7 @@ export function PresupuestoCard({
   const [skus, setSkus] = useState<Record<string, string>>({});
   // Punto 5B-2: Staff y Administradores compran la licencia desde la línea.
   const [puedeComprar, setPuedeComprar] = useState(false);
+  const [puedeVerSolicitudes, setPuedeVerSolicitudes] = useState(false);
   const [reversas, setReversas] = useState<Record<string, ReversasLinea>>({});
   const [proveedores, setProveedores] = useState<Record<string, string>>({});
   // Punto 10C-1: línea que se está pasando a pedido aparte.
@@ -769,8 +772,8 @@ export function PresupuestoCard({
       const j = await r.json();
       if (!montado.current) return;
       if (!j.success) { setError(j.error ?? "No se pudo cargar el presupuesto"); return; }
-      setLineas(j.data.lineas); setPedidos(j.data.pedidos ?? {}); setCompras(j.data.compras ?? {}); setTrabajos(j.data.trabajos ?? {}); setSkus(j.data.skus ?? {}); setPuedeComprar(j.data.puedeComprar === true); setReversas(j.data.reversas ?? {}); setProveedores(j.data.proveedores ?? {}); setEstado(j.data.estado); setTotales(j.data.totales); setCargosSueltos(j.data.cargosSinPresupuesto ?? null); setError(null); setCargado(true);
-      setSeleccion((prev) => new Set([...prev].filter((id) => (j.data.lineas as LineaPresupuesto[]).some((l) => l.id === id && (l.estado === "Propuesta" || l.estado === "Aprobada")))));
+      setLineas(j.data.lineas); setPedidos(j.data.pedidos ?? {}); setCompras(j.data.compras ?? {}); setTrabajos(j.data.trabajos ?? {}); setSkus(j.data.skus ?? {}); setPuedeComprar(j.data.puedeComprar === true); setPuedeVerSolicitudes(j.data.puedeVerSolicitudes === true); setReversas(j.data.reversas ?? {}); setProveedores(j.data.proveedores ?? {}); setEstado(j.data.estado); setTotales(j.data.totales); setCargosSueltos(j.data.cargosSinPresupuesto ?? null); setError(null); setCargado(true);
+      setSeleccion((prev) => new Set([...prev].filter((id) => (j.data.lineas as LineaPresupuesto[]).some((l) => l.id === id && seleccionableParaCarga(l)))));
     } catch { if (montado.current) setError("Error de red al cargar el presupuesto"); }
     finally { if (montado.current) setCargando(false); }
   }, [ordenId]);
@@ -785,8 +788,7 @@ export function PresupuestoCard({
     [productosDigitales, lineas]
   );
 
-  // Una garantía solo propuesta no se aprueba en tienda: la confirma un administrador.
-  const seleccionables = lineas.filter((l) => (l.estado === "Propuesta" || l.estado === "Aprobada") && l.garantia !== "Propuesta");
+  const seleccionables = lineas.filter(seleccionableParaCarga);
   // Letra por grupo de alternativas (solo grupos con 2+ líneas).
   const letraGrupo = useMemo(() => {
     const cuenta = new Map<string, number>();
@@ -857,12 +859,13 @@ export function PresupuestoCard({
   // "Aprobado en tienda" / "Reintentar carga" cargan directo: el botón ya es la confirmación. El
   // resultado (qué se cargó y qué quedó pendiente) se muestra debajo.
   async function cargarAprobadas(ids: string[]) {
-    if (ids.length === 0) return;
+    const pendientes = ids.filter((id) => lineas.some((l) => l.id === id && seleccionableParaCarga(l)));
+    if (pendientes.length === 0) return;
     setOcupado("carga"); setError(null); setResultados(null);
     try {
       const r = await fetch(`/api/tecnicos/ordenes/${encodeURIComponent(ordenId)}/presupuesto/cargar`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lineaIds: ids, confirmar: true }),
+        body: JSON.stringify({ lineaIds: pendientes, confirmar: true }),
       });
       const j = await r.json();
       if (!j.success) { setError(j.error ?? "No se pudo cargar el presupuesto"); return; }
@@ -876,7 +879,7 @@ export function PresupuestoCard({
 
   // Aprobadas que no se pudieron cargar. Un repuesto bajo pedido con su
   // solicitud de compra (o su operación vieja) NO cuenta: lo compra Logística.
-  const aprobadasPendientes = lineas.filter((l) => l.estado === "Aprobada" && !l.operacionId && !l.solicitudId);
+  const aprobadasPendientes = seleccionables.filter((l) => l.estado === "Aprobada");
 
   return (
     <section className="relative isolate z-20 space-y-3 overflow-visible rounded-[var(--sg-radius-md)] border border-[var(--sg-border)] bg-[var(--sg-card)] px-4 py-4 shadow-[var(--sg-shadow-card)]">
@@ -991,7 +994,8 @@ export function PresupuestoCard({
             </thead>
             <tbody className="divide-y divide-[var(--sg-divider)]">
               {lineas.map((l) => {
-                const puedeSel = (l.estado === "Propuesta" || l.estado === "Aprobada") && l.garantia !== "Propuesta";
+                const puedeSel = seleccionableParaCarga(l);
+                const decision = avisoDecisionLinea(l);
                 return (
                   <tr key={l.id} className={l.estado === "Rechazada" ? "opacity-55" : ""}>
                     <td className="px-2 py-1.5 align-top">
@@ -1109,13 +1113,19 @@ export function PresupuestoCard({
                           </span>
                         );
                       })()}
-                      {l.respuestaCliente && (
-                        <span className={`mt-0.5 block text-[11px] font-semibold ${l.respuestaCliente === "Aprobó" ? "text-[var(--sg-success)]" : normalizarPrioridad(l.prioridad) === "Necesaria" && !l.grupoAlternativas ? "text-[var(--sg-danger)]" : "text-[var(--sg-text-muted)]"}`}>
-                          {l.respuestaCliente === "Aprobó" ? "✓ El cliente aprobó por el enlace"
-                            : normalizarPrioridad(l.prioridad) === "Necesaria" && !l.grupoAlternativas ? "⚠ El cliente NO aprobó algo NECESARIO por el enlace — sin esto no se puede reparar"
-                            : "✕ El cliente no aprobó por el enlace"}
-                          {l.fechaRespuestaCliente ? ` · ${fechaCortaEc(l.fechaRespuestaCliente)}` : ""}
-                          {l.estado === "Propuesta" ? " — cambió después: espera su nueva respuesta" : ""}
+                      {l.solicitudId && (
+                        <span className="mt-0.5 block text-[11px]">
+                          {puedeVerSolicitudes ? (
+                            <Link href={enlaceSolicitudCompra(l.solicitudId)} prefetch={false} className="text-[var(--sg-lime)] hover:underline">
+                              {compras[l.id]?.codigo ? `Solicitud ${compras[l.id].codigo}` : "Ver solicitud de compra"}
+                            </Link>
+                          ) : <span className="text-[var(--sg-text-muted)]">{compras[l.id]?.codigo || "Solicitud de compra registrada"}</span>}
+                        </span>
+                      )}
+                      {decision && (
+                        <span className={`mt-0.5 block text-[11px] font-semibold ${decision.tono === "exito" ? "text-[var(--sg-success)]" : decision.tono === "peligro" ? "text-[var(--sg-danger)]" : "text-[var(--sg-text-muted)]"}`}>
+                          {decision.texto}
+                          {decision.fecha ? ` · ${fechaCortaEc(decision.fecha)}` : ""}
                         </span>
                       )}
                       {l.notaCarga && l.estado === "Aprobada" && !(l.operacionId && l.notaCarga.startsWith("Esperando pedido")) && <span className="mt-0.5 block text-[11px] text-[var(--sg-warning)]">{l.notaCarga}</span>}
