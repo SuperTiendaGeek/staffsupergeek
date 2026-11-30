@@ -159,7 +159,11 @@ import {
   validarQuitarDeOrden,
 } from "@/lib/shipping-v2/ordenes-compra";
 import { CAMPO_COLUMNAS_IMPORTACION, limpiarColumnasRecordadas } from "@/lib/shipping-v2/importar-lineas";
-import { withShippingV2PackingProviderCostSummary } from "@/lib/shipping-v2/packing-calculations";
+import {
+  calculateShippingV2PackingProviderItemSubtotal,
+  getShippingV2PackingItemQuantity,
+  withShippingV2PackingProviderCostSummary,
+} from "@/lib/shipping-v2/packing-calculations";
 import { planShippingV2PackingItemSync } from "@/lib/shipping-v2/packing-item-sync";
 import {
   calculateShippingV2PackingReviewProgress,
@@ -5650,20 +5654,22 @@ export async function getShippingV2PackingInvoiceData(recordId: string, access?:
   if (!packing.trackingUsa && !packing.trackingEc) warnings.push("Packing sin tracking registrado.");
 
   const items = packing.items.map((item) => {
-    const quantity = item.cantidad && item.cantidad > 0 ? item.cantidad : 1;
-    const unitPrice = item.costoProveedor ?? item.precioVentaSugerido ?? item.precioVenta ?? 0;
+    const quantity = getShippingV2PackingItemQuantity(item);
+    // La factura usa el costo de compra, igual que el resumen del packing.
+    // Un regalo vale $0 y un costo vacío nunca se reemplaza por precio de venta.
+    const unitPrice = item.esRegalo ? 0 : item.costoProveedor ?? 0;
     if (!item.skuProveedor) warnings.push(`Item ${item.sku || item.id} sin SKU proveedor.`);
-    if (!unitPrice) warnings.push(`Item ${item.sku || item.id} sin precio/costo proveedor.`);
+    if (!item.esRegalo && !unitPrice) warnings.push(`Item ${item.sku || item.id} sin precio/costo proveedor.`);
     return {
       id: item.id,
       skuProveedor: item.skuProveedor,
       description: item.nombre || item.descripcion || item.sku || item.id,
       quantity,
       unitPrice,
-      lineTotal: quantity * unitPrice,
+      lineTotal: calculateShippingV2PackingProviderItemSubtotal(item),
     };
   });
-  const subtotal = items.reduce((sum, item) => sum + item.lineTotal, 0);
+  const subtotal = round2(items.reduce((sum, item) => sum + item.lineTotal, 0));
   const stamp = invoiceDateStamp();
   const invoiceNumber = `INV-${sanitizeFilenamePart(packing.packingId || packing.id)}-${stamp}`;
   const reference = sanitizeFilenamePart(packing.ordenReferencia || packing.trackingUsa || packing.trackingEc || stamp);
