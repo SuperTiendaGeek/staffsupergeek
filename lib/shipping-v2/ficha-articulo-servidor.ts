@@ -44,6 +44,7 @@ import {
   type FichaTecnica,
   type ResultadoFicha,
 } from "@/lib/shipping-v2/ficha-articulo";
+import { configShopify } from "@/lib/shopify/config";
 
 const ID_REGISTRO = /^rec[A-Za-z0-9]{14}$/;
 
@@ -129,7 +130,7 @@ async function fichaInterna(item: ShippingV2Item, access: ShippingV2AccessContex
     camposOcultos: [...camposOcultos],
     camposSoloLectura: [...camposSoloLectura],
     // Punto 18b: las casillas viejas de publicación se leen a nivel de SKU.
-    publicaciones: resumenPublicaciones({ ...resuelto, ...casillasDelSku(hermanas) }, publicaciones),
+    publicaciones: resumenPublicaciones({ ...resuelto, ...casillasDelSku(hermanas) }, publicaciones, { tiendaShopify: configShopify().tienda }),
     costosTraerlo: canShippingV2(access, "canViewCosts") && !resuelto.packingId && vieneDeAfuera(resuelto.origenArticulo),
   };
 }

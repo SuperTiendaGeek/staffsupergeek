@@ -12,6 +12,7 @@
 // aquí a propósito.
 
 import type { Publicacion } from "@/lib/shipping-v2/publicaciones";
+import { urlAdminProducto } from "@/lib/shopify/reglas";
 import type { ShippingV2NovedadRol } from "@/lib/shipping-v2/novedades";
 import type { ShippingV2ResolvedItem } from "@/lib/shipping-v2/item-list-view";
 import type {
@@ -45,6 +46,11 @@ export type FichaPublicacion = {
   enlace?: string;
   /** "gestor" = Shipping Publicaciones; "casilla" = casilla de Recepción (antes del 18-oct). */
   origen: "gestor" | "casilla";
+  /**
+   * Solo en el canal Shopify (30-nov-2026): el producto vinculado. Sin
+   * productoId = "Sin vincular". El estado en vivo lo lee la tarjeta aparte.
+   */
+  shopify?: { productoId: string; varianteId: string; urlAdmin: string };
 };
 
 const CASILLAS_CANAL: Array<{
@@ -76,8 +82,14 @@ function fechaOrden(p: FichaPublicacion) {
  */
 export function resumenPublicaciones(
   item: Pick<ShippingV2Item, "id"> & Partial<ShippingV2Item>,
-  publicaciones: readonly Publicacion[]
+  publicaciones: readonly Publicacion[],
+  opciones: { tiendaShopify?: string } = {}
 ): FichaPublicacion[] {
+  const shopify = (p?: Pick<Publicacion, "idCanal" | "varianteIdCanal">) => ({
+    productoId: p?.idCanal ?? "",
+    varianteId: p?.varianteIdCanal ?? "",
+    urlAdmin: p?.idCanal ? urlAdminProducto(opciones.tiendaShopify ?? "", p.idCanal) : "",
+  });
   const delGestor: FichaPublicacion[] = publicaciones
     .filter((p) => p.alcance !== "Unidad" || p.unidadId === item.id)
     .map((p) => ({
@@ -91,6 +103,7 @@ export function resumenPublicaciones(
       fechaRetirado: texto(p.fechaRetirado),
       enlace: texto(p.enlace),
       origen: "gestor" as const,
+      ...(p.canal === "Shopify" ? { shopify: shopify(p) } : {}),
     }));
   const canalesConGestor = new Set(delGestor.map((p) => p.canal));
   const deCasillas: FichaPublicacion[] = CASILLAS_CANAL
@@ -103,6 +116,7 @@ export function resumenPublicaciones(
       publicadoPor: texto(item[c.por]),
       fechaPublicado: texto(item[c.fecha]),
       origen: "casilla" as const,
+      ...(c.canal === "Shopify" ? { shopify: shopify() } : {}),
     }));
   // Lo vigente primero (publicado / por retirar), después borradores y retirados; lo más reciente arriba.
   const peso = (p: FichaPublicacion) => (p.estado === "Publicado" || p.estado === "Por retirar" ? 0 : p.estado === "Borrador" ? 1 : 2);

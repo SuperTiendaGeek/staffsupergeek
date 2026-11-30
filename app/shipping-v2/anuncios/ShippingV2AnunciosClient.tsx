@@ -5,6 +5,7 @@
 // datos de la tienda, solo el Administrador.
 
 import { useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { Copy, Loader2, Plus } from "lucide-react";
 import {
   CANALES_PUBLICACION,
@@ -75,6 +76,7 @@ export function ShippingV2AnunciosClient({
   const [datosTienda, setDatosTienda] = useState(tienda);
   return (
     <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
       <div role="tablist" className="inline-flex overflow-hidden rounded-lg border border-[#3A3B35]">
         {(["retirar", "actualizar", "retirados", "plantillas", "tienda"] as const).map((v, i) => (
           <button
@@ -90,6 +92,11 @@ export function ShippingV2AnunciosClient({
             {v === "actualizar" && pendientes.porActualizar.length ? ` · ${pendientes.porActualizar.length}` : ""}
           </button>
         ))}
+      </div>
+      {/* 30-nov-2026: vínculos con Shopify (pantalla aparte). */}
+      <Link href="/shipping-v2/anuncios/shopify" className="inline-flex h-8 items-center rounded-lg border border-[#3A3B35] bg-[#151515] px-3 text-[12.5px] font-semibold text-[#B4B5AC] transition hover:border-[#7BE495]/50 hover:text-[#9FEFB3]">
+        Shopify
+      </Link>
       </div>
       {vista === "retirar" || vista === "actualizar" || vista === "retirados" ? (
         <ListasAnuncios vista={vista} porRetirar={pendientes.porRetirar} porActualizar={pendientes.porActualizar} retirados={pendientes.retirados} />

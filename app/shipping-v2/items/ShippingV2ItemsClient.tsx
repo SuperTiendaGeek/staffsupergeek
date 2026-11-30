@@ -2404,7 +2404,7 @@ export function ShippingV2ItemDetailView({
       />
     ) : null,
     recorrido,
-    publicaciones: <FichaPublicaciones publicaciones={publicaciones} />,
+    publicaciones: <FichaPublicaciones publicaciones={publicaciones} sku={String(item.sku ?? "").trim()} />,
     pestanas: (
       <section ref={tabsRef} className="scroll-mt-16 overflow-hidden rounded-lg border border-[#2E2F28] bg-[#171814]">
         <div role="tablist" className="flex gap-0.5 overflow-x-auto overflow-y-hidden border-b border-[#2E2F28] bg-[#1A1B17] px-1 pt-1">
