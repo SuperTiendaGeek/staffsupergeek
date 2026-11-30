@@ -11749,6 +11749,12 @@ export async function getShippingV2PlantillasPublicacion(): Promise<PlantillaPub
     .filter((p): p is PlantillaPublicacion => p !== null);
 }
 
+/** "gid1,gid2" (o uno por línea) → lista. */
+function listaDeIds(valor: unknown): string[] | undefined {
+  const lista = firstString(valor).split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+  return lista.length ? Array.from(new Set(lista)) : undefined;
+}
+
 function mapPublicacion(r: AirtableRecord): Publicacion | null {
   const f = r.fields;
   const canal = canalValido(f["Canal"]);
@@ -11773,8 +11779,8 @@ function mapPublicacion(r: AirtableRecord): Publicacion | null {
     retiradoPor: firstString(f["Retirado por"]) || undefined,
     fechaRetirado: firstString(f["Fecha retirado"]) || undefined,
     idCanal: firstString(f["ID en el canal"]) || undefined,
-    varianteIdCanal: firstString(f["ID variante en el canal"]) || undefined,
-    inventarioIdCanal: firstString(f["ID inventario en el canal"]) || undefined,
+    variantesIdCanal: listaDeIds(f["ID variante en el canal"]),
+    inventariosIdCanal: listaDeIds(f["ID inventario en el canal"]),
     estadoCanal: firstString(f["Estado en el canal"]) || undefined,
     skuCanalAntes: firstString(f["SKU en el canal antes"]) || undefined,
     vinculadoPor: firstString(f["Vinculado por"]) || undefined,
@@ -12173,8 +12179,9 @@ export async function getShippingV2ProductosParaShopify(): Promise<ProductoPorta
 export type GuardarVinculoShopifyInput = {
   sku: string;
   productoId: string;
-  varianteId: string;
-  inventarioId: string;
+  /** Una o varias variantes de ESE producto (p. ej. los 5 colores de ACC-000142). */
+  varianteIds: string[];
+  inventarioIds: string[];
   /** Del producto en Shopify: se usan solo si hay que crear el anuncio. */
   titulo: string;
   precio: number | null;
@@ -12192,18 +12199,29 @@ export async function guardarVinculoShopifyShippingV2(
 ): Promise<Publicacion> {
   const sku = normalizeSku(cleanString(input.sku));
   if (!sku) throw new Error("Falta el SKU.");
-  if (!cleanString(input.productoId) || !cleanString(input.varianteId)) throw new Error("Falta el producto de Shopify.");
+  const varianteIds = Array.from(new Set(input.varianteIds.map((v) => cleanString(v)).filter(Boolean)));
+  if (!cleanString(input.productoId) || !varianteIds.length) throw new Error("Falta el producto de Shopify.");
   return withLock(`publicacion:${sku}:Shopify`, async () => {
+    // ¿Alguna de estas variantes ya es de OTRO SKU? (la lista se guarda "gid1,gid2").
+    const buscar = varianteIds.map((v) => `FIND(',${escapeFormulaString(v)},', ','&{ID variante en el canal}&',')`).join(", ");
     const [publicaciones, otras] = await Promise.all([
       getShippingV2PublicacionesDeSku(sku),
-      listRecords(TABLA_PUBLICACIONES, { filterByFormula: `{ID variante en el canal} = '${escapeFormulaString(input.varianteId)}'`, maxRecords: 5 }),
+      listRecords(TABLA_PUBLICACIONES, { filterByFormula: `OR(${buscar})`, maxRecords: 20 }),
     ]);
-    const ajena = otras.map(mapPublicacion).find((p) => p && normalizeSku(p.sku) !== sku);
+    const ajena = otras
+      .map(mapPublicacion)
+      .find((p) => p && normalizeSku(p.sku) !== sku && (p.variantesIdCanal ?? []).some((v) => varianteIds.includes(v)));
     if (ajena) throw new Error(`Ese producto de Shopify ya está vinculado a ${ajena.sku}.`);
     const actual = publicaciones.find((p) => p.canal === "Shopify" && p.alcance === "Producto");
-    if (actual?.varianteIdCanal && actual.varianteIdCanal !== input.varianteId) {
+    if (actual?.idCanal && actual.idCanal !== input.productoId) {
       throw new Error(`${sku} ya está vinculado a otro producto de Shopify. Desvincúlalo primero.`);
     }
+    // Mismo producto: se suman las variantes (vincular otro color del mismo artículo).
+    const variantes = Array.from(new Set([...(actual?.idCanal === input.productoId ? actual.variantesIdCanal ?? [] : []), ...varianteIds]));
+    const inventarios = Array.from(new Set([
+      ...(actual?.idCanal === input.productoId ? actual.inventariosIdCanal ?? [] : []),
+      ...input.inventarioIds.map((v) => cleanString(v)).filter(Boolean),
+    ]));
     if (!actual) {
       const items = await getShippingV2ItemsDelSku(sku, options.access);
       if (!items.length) throw new Error(`${sku} no existe en el portal.`);
@@ -12211,8 +12229,8 @@ export async function guardarVinculoShopifyShippingV2(
     const ahora = new Date().toISOString();
     const fields: Record<string, unknown> = {
       "ID en el canal": input.productoId,
-      "ID variante en el canal": input.varianteId,
-      "ID inventario en el canal": cleanString(input.inventarioId) || null,
+      "ID variante en el canal": variantes.join(","),
+      "ID inventario en el canal": inventarios.join(",") || null,
       "Estado en el canal": input.estadoCanal,
       "Revisado en el canal": ahora,
       "Vinculado por": options.actor,
@@ -12220,7 +12238,10 @@ export async function guardarVinculoShopifyShippingV2(
       "Actualizado por": options.actor,
       "Última actualización": ahora,
     };
-    if (cleanString(input.skuAntes) && normalizeSku(input.skuAntes ?? "") !== sku) fields["SKU en el canal antes"] = cleanString(input.skuAntes);
+    if (cleanString(input.skuAntes)) {
+      const antes = [actual?.skuCanalAntes ?? "", cleanString(input.skuAntes)].flatMap((t) => t.split(/\s*,\s*/)).filter((t) => t && normalizeSku(t) !== sku);
+      if (antes.length) fields["SKU en el canal antes"] = Array.from(new Set(antes)).join(", ");
+    }
     if (actual) {
       if (!actual.enlace && /^https?:\/\//i.test(input.enlace)) fields.Enlace = input.enlace;
     } else {

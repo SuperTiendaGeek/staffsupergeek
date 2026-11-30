@@ -17,9 +17,9 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const productoId = url.searchParams.get("productoId") ?? "";
   if (!/^gid:\/\/shopify\/Product\/\d+$/.test(productoId)) return NextResponse.json({ success: false, error: "Producto no válido." }, { status: 400 });
-  const varianteId = url.searchParams.get("varianteId") ?? undefined;
+  const varianteIds = (url.searchParams.get("varianteIds") ?? "").split(",").filter((v) => /^gid:\/\/shopify\/ProductVariant\/\d+$/.test(v)).slice(0, 100);
   try {
-    return NextResponse.json({ success: true, data: await estadoShopifyParaFicha(productoId, varianteId) });
+    return NextResponse.json({ success: true, data: await estadoShopifyParaFicha(productoId, varianteIds) });
   } catch (error) {
     console.error("Error al leer el estado en Shopify:", error instanceof Error ? error.message : error);
     return NextResponse.json({ success: false, error: "No se pudo leer Shopify." }, { status: 502 });

@@ -38,7 +38,18 @@ const VARIANTE = "gid://shopify/ProductVariant/7001";
 let skuEnShopify = "ELEC-ORE64S3 P2N1";
 const mutaciones: string[] = [];
 
+const CONTROLES = "gid://shopify/Product/9500";
+const COLORES = ["gid://shopify/ProductVariant/9501", "gid://shopify/ProductVariant/9502", "gid://shopify/ProductVariant/9503"];
+const skuColor = new Map(COLORES.map((id) => [id, "ACC-000142"]));
+
 function shopify(cuerpo: { query: string; variables: Record<string, unknown> }) {
+  if (cuerpo.query.includes("query Producto") && cuerpo.variables.id === CONTROLES) {
+    return json(200, { data: { product: {
+      id: CONTROLES, title: "Controles NexiGo Dual Wireless Joypad para Nintendo Switch", handle: "controles", status: "ACTIVE",
+      updatedAt: "2026-11-30T10:00:00Z", totalInventory: 23, onlineStoreUrl: null, enTiendaOnline: true,
+      variants: { nodes: COLORES.map((id, i) => ({ id, title: ["Color Galaxia", "Color Blanco", "Color Negro"][i], sku: skuColor.get(id), price: "25.00", inventoryQuantity: i ? 1 : 21, inventoryPolicy: "DENY", inventoryItem: { id: `gid://shopify/InventoryItem/95${i}`, tracked: true } })) },
+    } } });
+  }
   if (cuerpo.query.includes("query Producto")) {
     return json(200, { data: { product: {
       id: PRODUCTO, title: "Teléfono Inalámbrico Oregon Scientific LS328 con Base y Pantalla", handle: "telefono", status: "ACTIVE",
@@ -46,12 +57,19 @@ function shopify(cuerpo: { query: string; variables: Record<string, unknown> }) 
       variants: { nodes: [{ id: VARIANTE, title: "Default Title", sku: skuEnShopify, price: "20.00", inventoryQuantity: 1, inventoryItem: { id: "gid://shopify/InventoryItem/5001", tracked: true } }] },
     } } });
   }
-  if (cuerpo.query.includes("query PorSku")) return json(200, { data: { productVariants: { nodes: [] } } });
+  if (cuerpo.query.includes("query PorSku")) {
+    const q = String(cuerpo.variables.q ?? "");
+    const nodos = [...skuColor].filter(([, sku]) => q.includes(String(sku))).map(([id, sku]) => ({ id, sku, product: { id: CONTROLES, title: "Controles NexiGo" } }));
+    return json(200, { data: { productVariants: { nodes: nodos } } });
+  }
   if (cuerpo.query.includes("mutation CambiarSku")) {
-    const v = (cuerpo.variables.variants as Array<{ id: string; inventoryItem: { sku: string } }>)[0];
-    mutaciones.push(v.inventoryItem.sku);
-    skuEnShopify = v.inventoryItem.sku;
-    return json(200, { data: { productVariantsBulkUpdate: { productVariants: [{ id: v.id, sku: skuEnShopify }], userErrors: [] } } });
+    const vs = cuerpo.variables.variants as Array<{ id: string; inventoryItem: { sku: string } }>;
+    for (const v of vs) {
+      mutaciones.push(v.inventoryItem.sku);
+      if (skuColor.has(v.id)) skuColor.set(v.id, v.inventoryItem.sku);
+      else skuEnShopify = v.inventoryItem.sku;
+    }
+    return json(200, { data: { productVariantsBulkUpdate: { productVariants: vs.map((v) => ({ id: v.id, sku: v.inventoryItem.sku })), userErrors: [] } } });
   }
   return json(400, { errors: [{ message: "consulta no simulada" }] });
 }
@@ -85,6 +103,8 @@ global.fetch = (async (entrada: string | URL | Request, init?: RequestInit) => {
   if (porSku) registros = registros.filter((r) => String(r.fields[porSku[1]] ?? "").toLowerCase() === porSku[2].toLowerCase());
   const igual = formula.match(/^\{([^}]+)\}\s*=\s*'([^']*)'$/);
   if (igual) registros = registros.filter((r) => String(r.fields[igual[1]] ?? "") === igual[2]);
+  const busca = [...formula.matchAll(/FIND\(',([^,]+),', ','&\{([^}]+)\}&','\)/g)];
+  if (busca.length) registros = registros.filter((r) => busca.some((m) => `,${String(r.fields[m[2]] ?? "")},`.includes(`,${m[1]},`)));
   return json(200, { records: registros });
 }) as typeof fetch;
 
@@ -96,6 +116,7 @@ process.env.SHOPIFY_CLIENT_ID = "id-simulado";
 process.env.SHOPIFY_CLIENT_SECRET = "secreto-simulado";
 
 crear(T.items, { [F.sku]: "ACC-000208", [F.nombre]: "Teléfono Inalámbrico Oregon Scientific LS328 con Base y Pantalla", [F.estadoItem]: "Disponible", [F.cantidad]: 1 });
+crear(T.items, { [F.sku]: "ACC-000142", [F.nombre]: "Control Nexigo para Nintendo Switch", [F.estadoItem]: "Disponible", [F.cantidad]: 26 });
 crear(T.items, { [F.sku]: "ACC-000300", [F.nombre]: "Otro artículo", [F.estadoItem]: "Disponible", [F.cantidad]: 1 });
 crear("Shipping Publicaciones", { SKU: "ACC-000300", Canal: "Shopify", Alcance: "Producto", Estado: "Publicado", "ID en el canal": "gid://shopify/Product/1", "ID variante en el canal": "gid://shopify/ProductVariant/1" });
 
@@ -106,7 +127,7 @@ async function main() {
   let error = "";
   let resultado: Awaited<ReturnType<typeof vincularShopify>> | null = null;
   try {
-    resultado = await vincularShopify({ sku: "ACC-000208", productoId: PRODUCTO, varianteId: VARIANTE }, { actor: "Maritza Moreno", access });
+    resultado = await vincularShopify({ sku: "ACC-000208", productoId: PRODUCTO, varianteIds: [VARIANTE] }, { actor: "Maritza Moreno", access });
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
@@ -123,7 +144,7 @@ async function main() {
   const antes = mutaciones.length;
   let error2 = "";
   try {
-    await vincularShopify({ sku: "ACC-000300", productoId: PRODUCTO, varianteId: VARIANTE }, { actor: "Maritza Moreno", access });
+    await vincularShopify({ sku: "ACC-000300", productoId: PRODUCTO, varianteIds: [VARIANTE] }, { actor: "Maritza Moreno", access });
   } catch (e) {
     error2 = e instanceof Error ? e.message : String(e);
   }
@@ -134,12 +155,38 @@ async function main() {
   const antes3 = mutaciones.length;
   let error3 = "";
   try {
-    await vincularShopify({ sku: "ACC-999999", productoId: PRODUCTO, varianteId: VARIANTE }, { actor: "Maritza Moreno", access });
+    await vincularShopify({ sku: "ACC-999999", productoId: PRODUCTO, varianteIds: [VARIANTE] }, { actor: "Maritza Moreno", access });
   } catch (e) {
     error3 = e instanceof Error ? e.message : String(e);
   }
   assert(error3.includes("no existe en el portal"), `un SKU inexistente da error (${error3})`);
   assert(mutaciones.length === antes3, "…antes de tocar Shopify");
+
+  // 4. ACC-000142: un artículo del portal = un producto de Shopify con varios colores.
+  const antes4 = mutaciones.length;
+  let error4 = "";
+  try {
+    // Primero solo un color (así quedó antes del arreglo)…
+    await vincularShopify({ sku: "ACC-000142", productoId: CONTROLES, varianteIds: [COLORES[0]] }, { actor: "Maritza Moreno", access });
+    // …después los demás: ya NO dice "ya está vinculado a otro producto".
+    await vincularShopify({ sku: "ACC-000142", productoId: CONTROLES, varianteIds: [COLORES[1], COLORES[2]] }, { actor: "Maritza Moreno", access });
+  } catch (e) {
+    error4 = e instanceof Error ? e.message : String(e);
+  }
+  assert(!error4, `los demás colores del mismo producto se vinculan al mismo SKU (${error4 || "ok"})`);
+  const control = [...(tablas.get("Shipping Publicaciones")?.values() ?? [])].find((r) => r.fields.SKU === "ACC-000142");
+  assert(control?.fields["ID variante en el canal"] === COLORES.join(","), "el anuncio guarda los 3 colores");
+  assert(String(control?.fields["ID inventario en el canal"] ?? "").split(",").length === 3, "…y sus 3 inventarios");
+  assert(mutaciones.length === antes4, "sus SKU ya eran ACC-000142: no se toca Shopify");
+
+  // 5. Otro producto de Shopify NO puede usar ACC-000142.
+  let error5 = "";
+  try {
+    await vincularShopify({ sku: "ACC-000142", productoId: PRODUCTO, varianteIds: [VARIANTE] }, { actor: "Maritza Moreno", access });
+  } catch (e) {
+    error5 = e instanceof Error ? e.message : String(e);
+  }
+  assert(error5.includes("ya está vinculado a otro producto"), "otro producto de Shopify no puede tomar un SKU ya vinculado");
 
   if (fallos) {
     console.error(`\n${fallos} prueba(s) fallaron.`);

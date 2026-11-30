@@ -25,22 +25,22 @@ const TONO_SHOPIFY: Record<TonoIndicador, string> = {
   rojo: "border-[#FF6B6B]/35 bg-[#FF6B6B]/10 text-[#FF9C9C]",
 };
 
-type EnVivo = { indicador: IndicadorShopify; sku: string; precio: number | null; stock: number | null; vendeSinStock?: boolean; urlAdmin: string };
+type EnVivo = { indicador: IndicadorShopify; skus: string[]; precio: number | null; stock: number | null; variantes: number; vendeSinStock?: boolean; urlAdmin: string };
 
 /** Estado del producto en Shopify, leído al abrir la ficha. */
-function useEstadoShopify(productoId?: string, varianteId?: string) {
+function useEstadoShopify(productoId?: string, varianteIds = "") {
   const [estado, setEstado] = useState<{ cargando: boolean; datos: EnVivo | null }>({ cargando: Boolean(productoId), datos: null });
   useEffect(() => {
     if (!productoId) return;
     const control = new AbortController();
     setEstado({ cargando: true, datos: null });
-    const q = new URLSearchParams({ productoId, ...(varianteId ? { varianteId } : {}) });
+    const q = new URLSearchParams({ productoId, ...(varianteIds ? { varianteIds } : {}) });
     fetch(`/api/shipping-v2/shopify/estado?${q}`, { signal: control.signal, cache: "no-store" })
       .then((r) => r.json())
       .then((j) => setEstado({ cargando: false, datos: j?.success ? (j.data as EnVivo) : null }))
       .catch(() => { if (!control.signal.aborted) setEstado({ cargando: false, datos: null }); });
     return () => control.abort();
-  }, [productoId, varianteId]);
+  }, [productoId, varianteIds]);
   return estado;
 }
 
@@ -70,12 +70,12 @@ function ChipShopify({ p, sku, cargando, datos }: { p: FichaPublicacion; sku?: s
 
 function DetalleShopify({ datos, sku }: { datos: EnVivo | null; sku?: string }) {
   if (!datos) return null;
-  const skuDistinto = Boolean(sku && datos.sku && datos.sku.trim().toUpperCase() !== sku.trim().toUpperCase());
+  const otros = sku ? datos.skus.filter((x) => x.trim().toUpperCase() !== sku.trim().toUpperCase()) : [];
   return (
     <span className="shrink-0 whitespace-nowrap text-[11px] text-[#8F908A]">
-      {datos.stock !== null ? `Stock ${datos.stock}` : ""}
+      {datos.stock !== null ? `Stock ${datos.stock}${datos.variantes > 1 ? ` en ${datos.variantes} variantes` : ""}` : ""}
       {datos.precio !== null ? ` · $${Number.isInteger(datos.precio) ? datos.precio : datos.precio.toFixed(2)}` : ""}
-      {skuDistinto ? <span className="text-[#FFB07A]" title={`En Shopify el SKU es ${datos.sku}`}> · SKU distinto</span> : null}
+      {otros.length ? <span className="text-[#FFB07A]" title={`En Shopify: ${otros.join(", ")}`}> · SKU distinto</span> : null}
       {datos.vendeSinStock ? <span className="text-[#FFB07A]" title="En Shopify está encendido «Continuar vendiendo cuando esté agotado»"> · Vende sin stock</span> : null}
     </span>
   );
@@ -116,7 +116,7 @@ function quienCuando(quien?: string, cuando?: string) {
 
 function Fila({ p, sku }: { p: FichaPublicacion; sku?: string }) {
   const vinculado = Boolean(p.shopify?.productoId);
-  const { cargando, datos } = useEstadoShopify(vinculado ? p.shopify?.productoId : undefined, p.shopify?.varianteId || undefined);
+  const { cargando, datos } = useEstadoShopify(vinculado ? p.shopify?.productoId : undefined, (p.shopify?.varianteIds ?? []).join(","));
   const retirado = p.estado === "Retirado";
   const detalle = retirado
     ? [quienCuando(p.publicadoPor, p.fechaPublicado), p.retiradoPor || p.fechaRetirado ? `retiró ${quienCuando(p.retiradoPor, p.fechaRetirado)}` : ""].filter(Boolean).join(" → ")

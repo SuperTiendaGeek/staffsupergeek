@@ -96,7 +96,22 @@ assert(de(10).estado === "revisar" && de(10).candidatos.length === 2, "dos artí
   assert(v1.estado === "vinculado" && v1.vinculadoA === "ACC-000133" && v1.skuCorrecto, "variante vinculada → estado vinculado");
 }
 
-// ─── Dos variantes "seguras" hacia el mismo SKU ─────────────────────────────
+// ─── Variantes del MISMO producto con el mismo SKU (caso ACC-000142) ─────────
+{
+  const conControl = [...portal, producto("ACC-000142", "Control Nexigo para Nintendo Switch", { categoria: "Accesorio", stock: 26 })];
+  const colores = ["Color Galaxia", "Color Blanco", "Color Negro"].map((c, i) => ({
+    productoId: "gid://shopify/Product/500", varianteId: `gid://shopify/ProductVariant/50${i}`,
+    titulo: `Controles NexiGo Dual Wireless Joypad para Nintendo Switch · ${c}`, sku: "ACC-000142", precio: 25,
+  }));
+  const r1 = emparejarCatalogo(colores, conControl, []);
+  assert(r1.every((x) => x.estado === "seguro" && x.candidatos[0].sku === "ACC-000142"), "las variantes de un mismo producto pueden compartir el SKU del portal");
+  const r2 = emparejarCatalogo(colores, conControl, [{ sku: "ACC-000142", productoId: "gid://shopify/Product/500", varianteId: "gid://shopify/ProductVariant/500" }]);
+  assert(r2[0].estado === "vinculado" && r2.slice(1).every((x) => x.estado === "seguro" && x.candidatos[0].sku === "ACC-000142"), "con un color ya vinculado, los demás colores del mismo producto siguen proponiendo ese SKU");
+  const r3 = emparejarCatalogo([variante(9, "Control Nexigo para Nintendo Switch", "ACC-000142")], conControl, [{ sku: "ACC-000142", productoId: "gid://shopify/Product/500", varianteId: "gid://shopify/ProductVariant/500" }]);
+  assert(r3[0].candidatos.every((c) => c.sku !== "ACC-000142"), "pero OTRO producto de Shopify ya no puede usar ese SKU");
+}
+
+// ─── Dos productos "seguros" hacia el mismo SKU ─────────────────────────────
 {
   const dobles = emparejarCatalogo(
     [variante(1, "Docking Station Startech MST30C2HHPD USB-C", "ACC-000133"), variante(2, "Docking Station Startech MST30C2HHPD", "ACC-000133")],

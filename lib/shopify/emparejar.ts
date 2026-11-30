@@ -11,7 +11,9 @@
 //      catálogo, menos), con castigo si los códigos o las capacidades
 //      (8GB/16GB…) no coinciden, y un ajuste por precio.
 // Nada se vincula solo: lo "seguro" lo confirma una persona (en bloque) y lo
-// demás se revisa uno por uno. Un SKU del portal va con UNA sola variante.
+// demás se revisa uno por uno. Un SKU del portal va con UN solo producto de
+// Shopify, pero puede cubrir varias de sus variantes (30-nov: ACC-000142 es un
+// solo artículo en el portal y en Shopify tiene 5 colores).
 
 import { normalizarSku } from "./reglas";
 
@@ -250,7 +252,7 @@ export function emparejarCatalogo(
   });
 
   const vinculoDeVariante = new Map(vinculos.map((v) => [v.varianteId, normalizarSku(v.sku)]));
-  const varianteDeSku = new Map(vinculos.map((v) => [normalizarSku(v.sku), v.varianteId]));
+  const productoDeSku = new Map(vinculos.map((v) => [normalizarSku(v.sku), v.productoId]));
 
   const resultados: ResultadoEmparejamiento[] = variantes.map((v) => {
     const skuShopify = normalizarSku(v.sku);
@@ -264,8 +266,8 @@ export function emparejarCatalogo(
     const proponer = (sku: string, puntaje: number, motivo: MotivoCandidato, parecidoTitulo: number) => {
       const p = porSku.get(sku);
       if (!p) return;
-      const otra = varianteDeSku.get(sku);
-      if (otra && otra !== v.varianteId) return; // ese SKU ya está vinculado a otra variante
+      const otro = productoDeSku.get(sku);
+      if (otro && otro !== v.productoId) return; // ese SKU ya está vinculado a OTRO producto de Shopify
       const actual = mejores.get(sku);
       if (actual && actual.puntaje >= puntaje) {
         actual.parecidoTitulo = Math.max(actual.parecidoTitulo, parecidoTitulo);
@@ -326,11 +328,12 @@ export function emparejarCatalogo(
     return { productoId: v.productoId, varianteId: v.varianteId, estado, candidatos, skuCorrecto: skuShopify === primero.sku, ...(aviso ? { aviso } : {}) };
   });
 
-  // Un SKU del portal va con UNA variante: si dos variantes "seguras" apuntan al mismo, ambas se revisan.
+  // Un SKU del portal va con UN producto de Shopify (sus variantes sí pueden compartirlo):
+  // si dos productos distintos apuntan "seguros" al mismo SKU, se revisan.
   const seguras = new Map<string, ResultadoEmparejamiento[]>();
   for (const r of resultados) if (r.estado === "seguro") seguras.set(r.candidatos[0].sku, [...(seguras.get(r.candidatos[0].sku) ?? []), r]);
   for (const lista of seguras.values()) {
-    if (lista.length < 2) continue;
+    if (new Set(lista.map((r) => r.productoId)).size < 2) continue;
     for (const r of lista) {
       r.estado = "revisar";
       r.aviso = "Otro producto de Shopify apunta al mismo SKU.";

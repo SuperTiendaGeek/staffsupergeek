@@ -16,10 +16,10 @@ const base: Publicacion = {
   precio: 400, enlace: "", estado: "Publicado",
 };
 
-const vinculada = resumenPublicaciones({ id: "recItem" }, [{ ...base, idCanal: "gid://shopify/Product/8123", varianteIdCanal: "gid://shopify/ProductVariant/55" }], { tiendaShopify: "f35bf0-3d" })[0];
+const vinculada = resumenPublicaciones({ id: "recItem" }, [{ ...base, idCanal: "gid://shopify/Product/8123", variantesIdCanal: ["gid://shopify/ProductVariant/55", "gid://shopify/ProductVariant/56"] }], { tiendaShopify: "f35bf0-3d" })[0];
 assert(vinculada.shopify?.productoId === "gid://shopify/Product/8123", "anuncio vinculado → lleva el producto de Shopify");
 assert(vinculada.shopify?.urlAdmin === "https://admin.shopify.com/store/f35bf0-3d/products/8123", "…y el enlace para editarlo en Shopify");
-assert(vinculada.shopify?.varianteId === "gid://shopify/ProductVariant/55", "…y su variante");
+assert(vinculada.shopify?.varianteIds.join(",") === "gid://shopify/ProductVariant/55,gid://shopify/ProductVariant/56", "…y sus variantes (los colores del mismo artículo)");
 
 const sinVinculo = resumenPublicaciones({ id: "recItem" }, [base], { tiendaShopify: "f35bf0-3d" })[0];
 assert(sinVinculo.shopify?.productoId === "" && sinVinculo.shopify?.urlAdmin === "", "anuncio de Shopify sin vínculo → \"Sin vincular\"");
