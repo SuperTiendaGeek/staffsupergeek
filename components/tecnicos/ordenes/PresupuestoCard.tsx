@@ -695,6 +695,7 @@ export function PresupuestoCard({
   const [skus, setSkus] = useState<Record<string, string>>({});
   // Punto 5B-2: Staff y Administradores compran la licencia desde la línea.
   const [puedeComprar, setPuedeComprar] = useState(false);
+  const [puedeVerSolicitudes, setPuedeVerSolicitudes] = useState(false);
   const [reversas, setReversas] = useState<Record<string, ReversasLinea>>({});
   const [proveedores, setProveedores] = useState<Record<string, string>>({});
   // Punto 10C-1: línea que se está pasando a pedido aparte.
@@ -771,7 +772,7 @@ export function PresupuestoCard({
       const j = await r.json();
       if (!montado.current) return;
       if (!j.success) { setError(j.error ?? "No se pudo cargar el presupuesto"); return; }
-      setLineas(j.data.lineas); setPedidos(j.data.pedidos ?? {}); setCompras(j.data.compras ?? {}); setTrabajos(j.data.trabajos ?? {}); setSkus(j.data.skus ?? {}); setPuedeComprar(j.data.puedeComprar === true); setReversas(j.data.reversas ?? {}); setProveedores(j.data.proveedores ?? {}); setEstado(j.data.estado); setTotales(j.data.totales); setCargosSueltos(j.data.cargosSinPresupuesto ?? null); setError(null); setCargado(true);
+      setLineas(j.data.lineas); setPedidos(j.data.pedidos ?? {}); setCompras(j.data.compras ?? {}); setTrabajos(j.data.trabajos ?? {}); setSkus(j.data.skus ?? {}); setPuedeComprar(j.data.puedeComprar === true); setPuedeVerSolicitudes(j.data.puedeVerSolicitudes === true); setReversas(j.data.reversas ?? {}); setProveedores(j.data.proveedores ?? {}); setEstado(j.data.estado); setTotales(j.data.totales); setCargosSueltos(j.data.cargosSinPresupuesto ?? null); setError(null); setCargado(true);
       setSeleccion((prev) => new Set([...prev].filter((id) => (j.data.lineas as LineaPresupuesto[]).some((l) => l.id === id && seleccionableParaCarga(l)))));
     } catch { if (montado.current) setError("Error de red al cargar el presupuesto"); }
     finally { if (montado.current) setCargando(false); }
@@ -1114,7 +1115,7 @@ export function PresupuestoCard({
                       })()}
                       {l.solicitudId && (
                         <span className="mt-0.5 block text-[11px]">
-                          {puedeComprar ? (
+                          {puedeVerSolicitudes ? (
                             <Link href={enlaceSolicitudCompra(l.solicitudId)} prefetch={false} className="text-[var(--sg-lime)] hover:underline">
                               {compras[l.id]?.codigo ? `Solicitud ${compras[l.id].codigo}` : "Ver solicitud de compra"}
                             </Link>

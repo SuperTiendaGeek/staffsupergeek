@@ -1,4 +1,6 @@
 import { solicitudesDeOrden } from "@/lib/compras/servidor";
+import { puedeVerSolicitudesCompra } from "@/lib/compras/permisos";
+import { getShippingV2AccessContextForSession } from "@/lib/shipping-v2/airtable";
 import { NextResponse } from "next/server";
 import { requireTecnicosSession } from "@/lib/tecnicos/api-auth";
 import { isAdministratorRole } from "@/lib/apps";
@@ -90,7 +92,13 @@ export async function GET(_req: Request, { params }: Params) {
       const sku = (l.itemId ? textoDe(items.get(l.itemId)?.fields["SKU"]) : "") || compras[l.id]?.sku || "";
       if (sku) skus[l.id] = sku;
     }
-    // Punto 5B-2: el botón "Comprar" de una licencia solo para Staff y Administradores.
+    // Abrir una solicitud no depende de que haya licencias digitales: también
+    // los repuestos físicos deben enlazar a su compra para el usuario autorizado.
+    const accesoCompras = lineas.some((l) => l.solicitudId)
+      ? await getShippingV2AccessContextForSession(session).catch(() => undefined)
+      : undefined;
+    const puedeVerSolicitudes = puedeVerSolicitudesCompra(session, accesoCompras);
+    // Punto 5B-2: el botón "Comprar" de una licencia conserva su permiso propio.
     let puedeComprarAqui = false;
     if (lineas.some((l) => l.tipo === "Producto digital" && l.solicitudId)) {
       const { puedeGestionarLicencias } = await import("@/lib/productos-digitales/permiso-servidor");
@@ -99,7 +107,7 @@ export async function GET(_req: Request, { params }: Params) {
     return NextResponse.json({
       success: true,
       data: {
-        lineas, pedidos: pedidosObj, reversas, proveedores, compras, puedeComprar: puedeComprarAqui, trabajos, skus,
+        lineas, pedidos: pedidosObj, reversas, proveedores, compras, puedeVerSolicitudes, puedeComprar: puedeComprarAqui, trabajos, skus,
         estado: estadoPresupuesto(lineas), totales: totalesPresupuesto(lineas),
         cargosSinPresupuesto: sinc.cargosSinPresupuesto,
       },

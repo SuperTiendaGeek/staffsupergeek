@@ -2,10 +2,9 @@ import { redirect } from "next/navigation";
 import { ShippingV2Pestanas } from "@/components/shipping-v2/ShippingV2Pestanas";
 import { StaffAppShell } from "@/components/staff/StaffAppShell";
 import { getShippingV2AccessContextForSession } from "@/lib/shipping-v2/airtable";
-import { perfilShippingV2 } from "@/lib/shipping-v2/access";
 import { getSessionFromCookie } from "@/lib/session";
 import { requirePantallaVisible } from "@/lib/permissions/pantallas";
-import { puedeComprar } from "@/lib/compras/reglas";
+import { puedeVerSolicitudesCompra } from "@/lib/compras/permisos";
 import { filasBandeja, type FilaBandeja } from "@/lib/compras/servidor";
 import { compartirLectura } from "@/lib/compartir-lectura";
 import { BandejaComprasClient } from "./BandejaComprasClient";
@@ -21,7 +20,7 @@ export default async function ComprasPage({ searchParams }: { searchParams: Prom
   const session = await getSessionFromCookie();
   requirePantallaVisible(session?.user.pantallasRestringidas ?? {}, "shipping-v2", "compras");
   const access = await getShippingV2AccessContextForSession(session);
-  if (!puedeComprar(perfilShippingV2(access))) redirect("/shipping-v2");
+  if (!puedeVerSolicitudesCompra(session, access)) redirect("/shipping-v2");
 
   let filas: FilaBandeja[] = [];
   let error = "";
