@@ -15,7 +15,9 @@ export const dynamic = "force-dynamic";
 // Bandeja "Por comprar" (auditoría ops, Fase 2: puntos 9, 3, 8 y 12). Lo que
 // hay que comprar para clientes nace solo al aprobar; aquí Staff lo compra
 // (Registrar compra), lo aparta si ya existe, o lo cancela con motivo.
-export default async function ComprasPage() {
+export default async function ComprasPage({ searchParams }: { searchParams: Promise<{ solicitud?: string | string[] }> }) {
+  const consulta = await searchParams;
+  const solicitudId = typeof consulta.solicitud === "string" ? consulta.solicitud : undefined;
   const session = await getSessionFromCookie();
   requirePantallaVisible(session?.user.pantallasRestringidas ?? {}, "shipping-v2", "compras");
   const access = await getShippingV2AccessContextForSession(session);
@@ -35,7 +37,7 @@ export default async function ComprasPage() {
     <StaffAppShell activeHref="/shipping-v2/compras" sectionLabel="Shipping V2">
       <div className="w-full max-w-none space-y-3">
         <ShippingV2Pestanas />
-        <BandejaComprasClient filas={filas} error={error} />
+        <BandejaComprasClient key={solicitudId ?? "bandeja"} filas={filas} error={error} solicitudId={solicitudId} />
       </div>
     </StaffAppShell>
   );
