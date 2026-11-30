@@ -12,7 +12,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ChevronDown, ExternalLink, Megaphone, SquarePen } from "lucide-react";
+import { ChevronDown, ExternalLink, Loader2, Megaphone, RefreshCw, SquarePen } from "lucide-react";
 import type { FichaPublicacion } from "@/lib/shipping-v2/ficha-articulo";
 import type { IndicadorShopify, TonoIndicador } from "@/lib/shopify/reglas";
 
@@ -28,7 +28,7 @@ const TONO_SHOPIFY: Record<TonoIndicador, string> = {
 type EnVivo = { indicador: IndicadorShopify; skus: string[]; precio: number | null; stock: number | null; variantes: number; vendeSinStock?: boolean; urlAdmin: string };
 
 /** Estado del producto en Shopify, leído al abrir la ficha. */
-function useEstadoShopify(productoId?: string, varianteIds = "") {
+function useEstadoShopify(productoId?: string, varianteIds = "", version = 0) {
   const [estado, setEstado] = useState<{ cargando: boolean; datos: EnVivo | null }>({ cargando: Boolean(productoId), datos: null });
   useEffect(() => {
     if (!productoId) return;
@@ -40,7 +40,7 @@ function useEstadoShopify(productoId?: string, varianteIds = "") {
       .then((j) => setEstado({ cargando: false, datos: j?.success ? (j.data as EnVivo) : null }))
       .catch(() => { if (!control.signal.aborted) setEstado({ cargando: false, datos: null }); });
     return () => control.abort();
-  }, [productoId, varianteIds]);
+  }, [productoId, varianteIds, version]);
   return estado;
 }
 
@@ -116,7 +116,32 @@ function quienCuando(quien?: string, cuando?: string) {
 
 function Fila({ p, sku }: { p: FichaPublicacion; sku?: string }) {
   const vinculado = Boolean(p.shopify?.productoId);
-  const { cargando, datos } = useEstadoShopify(vinculado ? p.shopify?.productoId : undefined, (p.shopify?.varianteIds ?? []).join(","));
+  const [version, setVersion] = useState(0);
+  const [sincronizando, setSincronizando] = useState(false);
+  const [mensaje, setMensaje] = useState<{ texto: string; error?: boolean } | null>(null);
+  const { cargando, datos } = useEstadoShopify(vinculado ? p.shopify?.productoId : undefined, (p.shopify?.varianteIds ?? []).join(","), version);
+
+  // Etapa 2: deja precio y stock de Shopify igual que el portal (solo este SKU).
+  async function sincronizar() {
+    if (!sku) return;
+    setSincronizando(true);
+    setMensaje(null);
+    try {
+      const r = await fetch("/api/shipping-v2/shopify/sincronizar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion: "aplicar", sku }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j?.success) throw new Error(j?.error || "No se pudo sincronizar.");
+      const res = j.data?.resultados?.[0] as { ok: boolean; cambios: string[]; omitido?: string; error?: string; avisos: string[] } | undefined;
+      if (!res) throw new Error("Sin respuesta.");
+      if (!res.ok) setMensaje({ texto: res.error ?? "No se pudo sincronizar.", error: true });
+      else if (res.omitido) setMensaje({ texto: res.omitido });
+      else setMensaje({ texto: res.cambios.length ? res.cambios.join(" · ") : res.avisos[0] ?? "Ya estaba igual que el portal." });
+      setVersion((v) => v + 1);
+    } catch (e) {
+      setMensaje({ texto: e instanceof Error ? e.message : "No se pudo sincronizar.", error: true });
+    } finally {
+      setSincronizando(false);
+    }
+  }
   const retirado = p.estado === "Retirado";
   const detalle = retirado
     ? [quienCuando(p.publicadoPor, p.fechaPublicado), p.retiradoPor || p.fechaRetirado ? `retiró ${quienCuando(p.retiradoPor, p.fechaRetirado)}` : ""].filter(Boolean).join(" → ")
@@ -143,6 +168,12 @@ function Fila({ p, sku }: { p: FichaPublicacion; sku?: string }) {
         </span>
         {vinculado ? <DetalleShopify datos={datos} sku={sku} /> : null}
         <span className="ml-auto flex shrink-0 items-center gap-2">
+          {vinculado && sku ? (
+            <button type="button" onClick={sincronizar} disabled={sincronizando} className="text-[#D7FF4F] disabled:opacity-50" title="Sincronizar: dejar precio y stock de Shopify igual que el portal">
+              {sincronizando ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+              <span className="sr-only">Sincronizar con Shopify</span>
+            </button>
+          ) : null}
           {vinculado && urlAdmin ? (
             <a href={urlAdmin} target="_blank" rel="noreferrer" className="text-[#D7FF4F] hover:underline" title="Editar en Shopify">
               <SquarePen className="h-3.5 w-3.5" aria-hidden="true" />
@@ -157,6 +188,9 @@ function Fila({ p, sku }: { p: FichaPublicacion; sku?: string }) {
           ) : null}
         </span>
       </div>
+      {mensaje ? (
+        <p className={`mt-0.5 pl-3.5 text-[11px] animate-[sg-entrada_160ms_ease-out] ${mensaje.error ? "text-[#FF9C9C]" : "text-[#9FEFB3]"}`}>{mensaje.texto}</p>
+      ) : null}
     </li>
   );
 }

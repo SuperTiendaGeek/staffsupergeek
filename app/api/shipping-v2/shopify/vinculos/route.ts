@@ -3,6 +3,7 @@ import { canShippingV2, getShippingV2AccessContextForSession } from "@/lib/shipp
 import { getShippingV2SessionName, requireShippingV2Session } from "@/lib/shipping-v2/auth";
 import { shopifyDisponible } from "@/lib/shopify/config";
 import type { ShippingV2AccessContext } from "@/types/shipping-v2";
+import { archivarEnShopify } from "@/lib/shopify/sincronizacion-servidor";
 import { desvincularShopify, vincularShopify, vistaVinculosShopify } from "@/lib/shopify/vinculos-servidor";
 
 export const dynamic = "force-dynamic";
@@ -42,6 +43,11 @@ export async function POST(request: Request) {
   if (a.response) return a.response;
   try {
     const body = await request.json().catch(() => ({}));
+    if (body.accion === "archivar") {
+      if (!a.access.isSiteAdmin) return NextResponse.json({ success: false, error: "Solo un Administrador archiva en Shopify." }, { status: 403 });
+      await archivarEnShopify(String(body.productoId ?? ""));
+      return NextResponse.json({ success: true, data: { archivado: true } });
+    }
     if (body.accion === "desvincular") {
       const publicacion = await desvincularShopify(String(body.publicacionId ?? ""), { actor: a.actor });
       return NextResponse.json({ success: true, data: { publicacion } });

@@ -8,6 +8,7 @@ import "server-only";
 // 2 minutos en memoria para que la pantalla de vínculos no relea todo tras
 // cada confirmación.
 
+import { randomUUID } from "node:crypto";
 import { configShopify } from "./config";
 import { ErrorShopify, shopifyGraphQL } from "./cliente";
 import { normalizarSku, textoErrores, type EstadoProductoShopify } from "./reglas";
@@ -204,4 +205,123 @@ export async function cambiarSkuVariantesShopify(input: { productoId: string; va
     for (const p of cache.productos) for (const v of p.variantes) if (input.varianteIds.includes(v.id)) v.sku = sku;
   }
   return sku;
+}
+
+// ─── Etapa 2: inventario por sucursal y escrituras de la sincronización ──────
+
+type ErroresUsuario = Array<{ field?: string[] | null; message: string; code?: string | null }>;
+
+function revisarErrores(errores: ErroresUsuario | null | undefined, que: string) {
+  if (errores?.length) throw new ErrorShopify(`Shopify no ${que}: ${textoErrores(errores)}`, "usuario");
+}
+
+export type InventarioPorSucursal = { enTienda: number | null; enOtras: number };
+
+/** Disponible en la sucursal de la tienda (null = no activado ahí) y en las demás, por inventoryItem. */
+export async function leerInventariosShopify(inventarioIds: string[]): Promise<Map<string, InventarioPorSucursal>> {
+  const { sucursalTienda } = configShopify();
+  const salida = new Map<string, InventarioPorSucursal>();
+  const ids = Array.from(new Set(inventarioIds.filter(Boolean)));
+  for (let i = 0; i < ids.length; i += 100) {
+    const datos = await shopifyGraphQL<{
+      nodes: Array<{ id: string; inventoryLevels?: { nodes: Array<{ location: { id: string }; quantities: Array<{ name: string; quantity: number }> }> } } | null>;
+    }>(
+      `query Inventarios($ids: [ID!]!) {
+        nodes(ids: $ids) { ... on InventoryItem { id inventoryLevels(first: 10) { nodes { location { id } quantities(names: ["available"]) { name quantity } } } } }
+      }`,
+      { ids: ids.slice(i, i + 100) }
+    );
+    for (const nodo of datos.nodes) {
+      if (!nodo?.id) continue;
+      let enTienda: number | null = null;
+      let enOtras = 0;
+      for (const nivel of nodo.inventoryLevels?.nodes ?? []) {
+        const disponible = nivel.quantities.find((q) => q.name === "available")?.quantity ?? 0;
+        if (nivel.location.id === sucursalTienda) enTienda = disponible;
+        else enOtras += Math.max(0, disponible);
+      }
+      salida.set(nodo.id, { enTienda, enOtras });
+    }
+  }
+  return salida;
+}
+
+/** Precio y "no vender sin stock" de variantes de UN producto. Solo cambia lo que se pide. */
+export async function actualizarVariantesShopify(productoId: string, cambios: Array<{ id: string; precio?: number; bloquearSinStock?: boolean }>): Promise<void> {
+  const variantes = cambios
+    .filter((c) => c.precio !== undefined || c.bloquearSinStock)
+    .map((c) => ({
+      id: c.id,
+      ...(c.precio !== undefined ? { price: c.precio.toFixed(2) } : {}),
+      ...(c.bloquearSinStock ? { inventoryPolicy: "DENY", inventoryItem: { tracked: true } } : {}),
+    }));
+  if (!variantes.length) return;
+  const datos = await shopifyGraphQL<{ productVariantsBulkUpdate: { userErrors: ErroresUsuario } }>(
+    `mutation ActualizarVariantes($productId: ID!, $variants: [ProductVariantsBulkInput!]!) {
+      productVariantsBulkUpdate(productId: $productId, variants: $variants) { userErrors { field message } }
+    }`,
+    { productId: productoId, variants: variantes },
+    { intentos: 2 }
+  );
+  revisarErrores(datos.productVariantsBulkUpdate.userErrors, "actualizó el precio");
+}
+
+/** Activa el artículo en la sucursal de la tienda con su stock inicial. */
+export async function activarEnTiendaShopify(inventarioId: string, disponible: number): Promise<void> {
+  const { sucursalTienda } = configShopify();
+  const datos = await shopifyGraphQL<{ inventoryActivate: { userErrors: ErroresUsuario } }>(
+    `mutation Activar($inventoryItemId: ID!, $locationId: ID!, $available: Int, $clave: String!) {
+      inventoryActivate(inventoryItemId: $inventoryItemId, locationId: $locationId, available: $available) @idempotent(key: $clave) { userErrors { field message } }
+    }`,
+    { inventoryItemId: inventarioId, locationId: sucursalTienda, available: Math.max(0, Math.trunc(disponible)), clave: randomUUID() },
+    { intentos: 2 }
+  );
+  revisarErrores(datos.inventoryActivate.userErrors, "activó el artículo en la tienda");
+}
+
+export type ResultadoStock = "ok" | "cambio_en_shopify";
+
+/**
+ * Fija el disponible en la sucursal de la tienda SOLO si Shopify todavía tiene
+ * el número que leímos (`de`). Si en el medio hubo una venta en la web, Shopify
+ * lo rechaza ("cambio_en_shopify") y la próxima pasada lo vuelve a calcular:
+ * nunca se pisa una venta.
+ */
+export async function fijarStockShopify(inventarioId: string, de: number, a: number): Promise<ResultadoStock> {
+  const { sucursalTienda } = configShopify();
+  const datos = await shopifyGraphQL<{ inventorySetQuantities: { userErrors: ErroresUsuario } }>(
+    `mutation FijarStock($input: InventorySetQuantitiesInput!, $clave: String!) {
+      inventorySetQuantities(input: $input) @idempotent(key: $clave) { userErrors { code field message } }
+    }`,
+    {
+      input: {
+        name: "available",
+        reason: "correction",
+        quantities: [{ inventoryItemId: inventarioId, locationId: sucursalTienda, quantity: Math.max(0, Math.trunc(a)), changeFromQuantity: de }],
+      },
+      clave: randomUUID(),
+    },
+    { intentos: 2 }
+  );
+  const errores = datos.inventorySetQuantities.userErrors ?? [];
+  if (errores.some((e) => e.code === "CHANGE_FROM_QUANTITY_STALE")) return "cambio_en_shopify";
+  revisarErrores(errores, "cambió el stock");
+  return "ok";
+}
+
+/** Archiva un producto (deja de venderse en todos los canales; no se borra). */
+export async function archivarProductoShopify(productoId: string): Promise<void> {
+  const datos = await shopifyGraphQL<{ productUpdate: { product: { id: string; status: string } | null; userErrors: ErroresUsuario } }>(
+    `mutation Archivar($product: ProductUpdateInput!) {
+      productUpdate(product: $product) { product { id status } userErrors { field message } }
+    }`,
+    { product: { id: productoId, status: "ARCHIVED" } },
+    { intentos: 2 }
+  );
+  revisarErrores(datos.productUpdate.userErrors, "archivó el producto");
+  if (datos.productUpdate.product?.status !== "ARCHIVED") throw new ErrorShopify("Shopify no confirmó el archivo.", "graphql");
+  if (cache) {
+    const p = cache.productos.find((x) => x.id === productoId);
+    if (p) p.estado = "ARCHIVED";
+  }
 }

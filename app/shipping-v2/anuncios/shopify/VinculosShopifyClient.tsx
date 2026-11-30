@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Check, ChevronLeft, ChevronRight, ExternalLink, Loader2, RefreshCw, Search, TriangleAlert, Unlink } from "lucide-react";
+import { Archive, Check, ChevronLeft, ChevronRight, ExternalLink, Loader2, RefreshCw, Search, TriangleAlert, Unlink } from "lucide-react";
 import type { Candidato, EstadoEmparejamiento } from "@/lib/shopify/emparejar";
 import type { TonoIndicador } from "@/lib/shopify/reglas";
 import type { FilaVinculoShopify, VistaVinculosShopify } from "@/lib/shopify/vinculos-servidor";
@@ -89,7 +89,7 @@ function sinEseSku(filas: FilaVinculoShopify[], sku: string, productoId: string)
   });
 }
 
-export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string }) {
+export function VinculosShopifyClient({ buscarInicial, esAdministrador = false }: { buscarInicial: string; esAdministrador?: boolean }) {
   const [vista, setVista] = useState<VistaVinculosShopify | null>(null);
   const [filas, setFilas] = useState<FilaVinculoShopify[]>([]);
   const [cargando, setCargando] = useState(true);
@@ -103,6 +103,7 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
   const [ocupadas, setOcupadas] = useState<Set<string>>(new Set());
   const [errores, setErrores] = useState<Record<string, string>>({});
   const [aviso, setAviso] = useState("");
+  const [porArchivar, setPorArchivar] = useState<string | null>(null);
   const [lote, setLote] = useState<{ hechas: number; total: number; fallidas: number } | null>(null);
   const detener = useRef(false);
   const enLote = Boolean(lote && lote.hechas < lote.total);
@@ -193,6 +194,28 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
       await cargar();
     } catch (e) {
       setErrores((x) => ({ ...x, [f.clave]: e instanceof Error ? e.message : "No se pudo desvincular." }));
+    } finally {
+      setOcupadas((s) => { const n = new Set(s); n.delete(f.clave); return n; });
+    }
+  }
+
+  /** "No están en el portal": archivar en Shopify (Administrador, con segundo clic de confirmación). */
+  async function archivar(f: FilaVinculoShopify) {
+    if (porArchivar !== f.clave) {
+      setPorArchivar(f.clave);
+      setTimeout(() => setPorArchivar((x) => (x === f.clave ? null : x)), 4000);
+      return;
+    }
+    setPorArchivar(null);
+    setOcupadas((s) => new Set(s).add(f.clave));
+    try {
+      await pedir("/api/shipping-v2/shopify/vinculos", { method: "POST", body: JSON.stringify({ accion: "archivar", productoId: f.productoId }) });
+      setFilas((todas) => todas.map((x) => (x.productoId === f.productoId
+        ? { ...x, estadoProducto: "ARCHIVED", indicador: { clave: "archivado", etiqueta: "Archivado", tono: "gris", detalle: "Archivado en Shopify: no se vende en ningún canal." } }
+        : x)));
+      setAviso(`${f.titulo.slice(0, 60)}: archivado en Shopify.`);
+    } catch (e) {
+      setErrores((x) => ({ ...x, [f.clave]: e instanceof Error ? e.message : "No se pudo archivar." }));
     } finally {
       setOcupadas((s) => { const n = new Set(s); n.delete(f.clave); return n; });
     }
@@ -388,6 +411,18 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
                         </button>
                       </>
                     ) : (
+                      <>
+                      {r.estado === "sin_candidato" && esAdministrador && f.estadoProducto !== "ARCHIVED" ? (
+                        <button
+                          type="button"
+                          className={`${boton} ${porArchivar === f.clave ? "border-[#FF914D]/60 text-[#FFB07A]" : ""}`}
+                          disabled={ocupada || enLote}
+                          onClick={() => archivar(f)}
+                          title="Archivar en Shopify: deja de venderse en todos los canales (no se borra; se puede reactivar en Shopify)"
+                        >
+                          <Archive className="h-3.5 w-3.5" aria-hidden="true" /> {porArchivar === f.clave ? "¿Archivar? Sí" : "Archivar"}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className={r.estado === "seguro" ? botonPrincipal : boton}
@@ -397,6 +432,7 @@ export function VinculosShopifyClient({ buscarInicial }: { buscarInicial: string
                       >
                         {ocupada ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Check className="h-3.5 w-3.5" aria-hidden="true" />} Vincular
                       </button>
+                      </>
                     )}
                   </div>
                 </li>
