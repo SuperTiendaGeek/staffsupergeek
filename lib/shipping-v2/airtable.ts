@@ -299,6 +299,7 @@ import {
   type Publicacion,
 } from "@/lib/shipping-v2/publicaciones";
 import { iaAnunciosDisponible } from "@/lib/shipping-v2/ia-anuncios-servidor";
+import type { ProductoPortal } from "@/lib/shopify/emparejar";
 import {
   diferenciaCuadre,
   estadoTrasCuadre,
@@ -11771,6 +11772,13 @@ function mapPublicacion(r: AirtableRecord): Publicacion | null {
     versionTienda: firstNumber(f["Versión datos de la tienda"]),
     retiradoPor: firstString(f["Retirado por"]) || undefined,
     fechaRetirado: firstString(f["Fecha retirado"]) || undefined,
+    idCanal: firstString(f["ID en el canal"]) || undefined,
+    varianteIdCanal: firstString(f["ID variante en el canal"]) || undefined,
+    inventarioIdCanal: firstString(f["ID inventario en el canal"]) || undefined,
+    estadoCanal: firstString(f["Estado en el canal"]) || undefined,
+    skuCanalAntes: firstString(f["SKU en el canal antes"]) || undefined,
+    vinculadoPor: firstString(f["Vinculado por"]) || undefined,
+    vinculadoEn: firstString(f["Vinculado en"]) || undefined,
   };
 }
 
@@ -12086,6 +12094,182 @@ export async function retirarPublicacionShippingV2(id: string, options: { actor:
   });
   const r = respuesta.records?.[0];
   const publicacion = r ? mapPublicacion(r) : null;
+  if (!publicacion) throw new Error("Airtable no devolvió el anuncio.");
+  return publicacion;
+}
+
+// ─── Shopify: vínculo SKU ↔ producto de Shopify (30-nov-2026) ────────────────
+//
+// El vínculo vive en el anuncio de Shopify del SKU (Shipping Publicaciones,
+// canal Shopify, alcance Producto): "ID en el canal" = producto, "ID variante
+// en el canal", "ID inventario en el canal". Solo lo escribe
+// lib/shopify/vinculos-servidor.ts. Vincular NO cambia quién/cuándo publicó
+// (no se inventa ese dato) ni las casillas de Recepción.
+
+/** Todos los anuncios del canal Shopify (vinculados o no). */
+export async function getShippingV2PublicacionesShopify(): Promise<Publicacion[]> {
+  const registros = await listRecords(TABLA_PUBLICACIONES, { filterByFormula: "{Canal} = 'Shopify'" });
+  return registros.map(mapPublicacion).filter((p): p is Publicacion => p !== null);
+}
+
+/** Lo que el emparejador necesita de cada SKU del portal, leído en bloque (2 lecturas). */
+export async function getShippingV2ProductosParaShopify(): Promise<ProductoPortal[]> {
+  const F = SHIPPING_V2_ITEM_FIELDS;
+  const [registros, publicaciones] = await Promise.all([
+    listRecords(SHIPPING_V2_TABLES.items, {
+      fields: [F.sku, F.nombre, F.categoria, F.estadoItem, F.precioVentaFinal, F.cantidad, F.cantidadReservada, F.reservado, F.skuProveedor, "SKUs anteriores"],
+    }),
+    listRecords(TABLA_PUBLICACIONES, { fields: ["SKU", "Canal", "Alcance", "Título"] }),
+  ]);
+  type Grupo = { sku: string; nombres: string[]; nombreVivo: string; categoria: string; precio: number | null; precioVivo: number | null; stock: number; anteriores: Set<string>; proveedor: Set<string>; titulos: string[]; tituloShopify: string };
+  const grupos = new Map<string, Grupo>();
+  for (const r of registros) {
+    const sku = normalizeSku(firstString(r.fields[F.sku]));
+    if (!sku) continue;
+    const g = grupos.get(sku) ?? { sku, nombres: [], nombreVivo: "", categoria: "", precio: null, precioVivo: null, stock: 0, anteriores: new Set<string>(), proveedor: new Set<string>(), titulos: [], tituloShopify: "" };
+    const nombre = firstString(r.fields[F.nombre]);
+    const estado = firstString(r.fields[F.estadoItem]);
+    const precio = firstNumber(r.fields[F.precioVentaFinal]);
+    const vivo = unidadViva({ estado });
+    if (nombre) g.nombres.push(nombre);
+    if (vivo && nombre && !g.nombreVivo) g.nombreVivo = nombre;
+    g.categoria ||= firstString(r.fields[F.categoria]);
+    if (precio !== null && precio > 0) {
+      g.precio ??= precio;
+      if (vivo) g.precioVivo ??= precio;
+    }
+    if (estado === "Disponible") {
+      g.stock += unidadesLibres({
+        cantidad: firstNumber(r.fields[F.cantidad]),
+        cantidadReservada: firstNumber(r.fields[F.cantidadReservada]),
+        reservado: firstBoolean(r.fields[F.reservado]),
+      });
+    }
+    for (const s of firstString(r.fields["SKUs anteriores"]).split(/[\s,;]+/)) if (normalizeSku(s)) g.anteriores.add(normalizeSku(s));
+    const proveedor = firstString(r.fields[F.skuProveedor]).trim();
+    if (proveedor) g.proveedor.add(proveedor);
+    grupos.set(sku, g);
+  }
+  for (const r of publicaciones) {
+    const g = grupos.get(normalizeSku(firstString(r.fields["SKU"])));
+    const titulo = firstString(r.fields["Título"]);
+    if (!g || !titulo) continue;
+    g.titulos.push(titulo);
+    if (firstString(r.fields["Canal"]) === "Shopify" && firstString(r.fields["Alcance"]) !== "Unidad") g.tituloShopify ||= titulo;
+  }
+  return Array.from(grupos.values()).map((g) => ({
+    sku: g.sku,
+    nombre: g.nombreVivo || g.nombres[0] || g.sku,
+    textos: Array.from(new Set([...g.nombres, ...g.titulos])),
+    tituloShopify: g.tituloShopify || undefined,
+    skusAnteriores: Array.from(g.anteriores).filter((s) => s !== g.sku),
+    skusProveedor: Array.from(g.proveedor),
+    precio: g.precioVivo ?? g.precio,
+    stock: g.stock,
+    categoria: g.categoria,
+  }));
+}
+
+export type GuardarVinculoShopifyInput = {
+  sku: string;
+  productoId: string;
+  varianteId: string;
+  inventarioId: string;
+  /** Del producto en Shopify: se usan solo si hay que crear el anuncio. */
+  titulo: string;
+  precio: number | null;
+  enlace: string;
+  estadoCanal: "Activo" | "Pausado" | "Cerrado";
+  /** El SKU que tenía la variante si se corrigió. */
+  skuAntes?: string;
+};
+
+/** Guarda el vínculo en el anuncio de Shopify del SKU (lo crea si no existe). */
+export async function guardarVinculoShopifyShippingV2(
+  input: GuardarVinculoShopifyInput,
+  // El permiso es obligatorio: sin él, el filtro de proveedor esconde todas las unidades (caso ACC-000208).
+  options: { actor: string; access: ShippingV2AccessContext }
+): Promise<Publicacion> {
+  const sku = normalizeSku(cleanString(input.sku));
+  if (!sku) throw new Error("Falta el SKU.");
+  if (!cleanString(input.productoId) || !cleanString(input.varianteId)) throw new Error("Falta el producto de Shopify.");
+  return withLock(`publicacion:${sku}:Shopify`, async () => {
+    const [publicaciones, otras] = await Promise.all([
+      getShippingV2PublicacionesDeSku(sku),
+      listRecords(TABLA_PUBLICACIONES, { filterByFormula: `{ID variante en el canal} = '${escapeFormulaString(input.varianteId)}'`, maxRecords: 5 }),
+    ]);
+    const ajena = otras.map(mapPublicacion).find((p) => p && normalizeSku(p.sku) !== sku);
+    if (ajena) throw new Error(`Ese producto de Shopify ya está vinculado a ${ajena.sku}.`);
+    const actual = publicaciones.find((p) => p.canal === "Shopify" && p.alcance === "Producto");
+    if (actual?.varianteIdCanal && actual.varianteIdCanal !== input.varianteId) {
+      throw new Error(`${sku} ya está vinculado a otro producto de Shopify. Desvincúlalo primero.`);
+    }
+    if (!actual) {
+      const items = await getShippingV2ItemsDelSku(sku, options.access);
+      if (!items.length) throw new Error(`${sku} no existe en el portal.`);
+    }
+    const ahora = new Date().toISOString();
+    const fields: Record<string, unknown> = {
+      "ID en el canal": input.productoId,
+      "ID variante en el canal": input.varianteId,
+      "ID inventario en el canal": cleanString(input.inventarioId) || null,
+      "Estado en el canal": input.estadoCanal,
+      "Revisado en el canal": ahora,
+      "Vinculado por": options.actor,
+      "Vinculado en": ahora,
+      "Actualizado por": options.actor,
+      "Última actualización": ahora,
+    };
+    if (cleanString(input.skuAntes) && normalizeSku(input.skuAntes ?? "") !== sku) fields["SKU en el canal antes"] = cleanString(input.skuAntes);
+    if (actual) {
+      if (!actual.enlace && /^https?:\/\//i.test(input.enlace)) fields.Enlace = input.enlace;
+    } else {
+      Object.assign(fields, {
+        "Publicación": nombrePublicacion(sku, "Shopify", "Producto"),
+        SKU: sku,
+        Canal: "Shopify",
+        Alcance: "Producto",
+        "Título": cleanString(input.titulo).slice(0, TITULO_MAX.Shopify),
+        "Precio publicado": typeof input.precio === "number" && Number.isFinite(input.precio) ? input.precio : null,
+        Enlace: /^https?:\/\//i.test(input.enlace) ? input.enlace : null,
+        // Lo que se ve hoy en Shopify; quién y cuándo publicó no se conoce, así que no se escribe.
+        Estado: input.estadoCanal === "Activo" ? "Publicado" : input.estadoCanal === "Cerrado" ? "Retirado" : "Borrador",
+      });
+    }
+    const respuesta = await airtableMutation<AirtableMutationResponse>(tableUrl(TABLA_PUBLICACIONES), {
+      method: actual ? "PATCH" : "POST",
+      body: JSON.stringify({ records: [actual ? { id: actual.id, fields } : { fields }], typecast: true }),
+    });
+    const guardada = respuesta.records?.[0] ? mapPublicacion(respuesta.records[0]) : null;
+    if (!guardada) throw new Error("Airtable no devolvió el anuncio.");
+    return guardada;
+  });
+}
+
+/** Quita el vínculo (el anuncio queda, sin los IDs de Shopify). */
+export async function quitarVinculoShopifyShippingV2(publicacionId: string, options: { actor: string }): Promise<Publicacion> {
+  const id = cleanString(publicacionId);
+  if (!id) throw new Error("Falta el anuncio.");
+  const ahora = new Date().toISOString();
+  const respuesta = await airtableMutation<AirtableMutationResponse>(tableUrl(TABLA_PUBLICACIONES), {
+    method: "PATCH",
+    body: JSON.stringify({
+      records: [{
+        id,
+        fields: {
+          "ID en el canal": null,
+          "ID variante en el canal": null,
+          "ID inventario en el canal": null,
+          "Estado en el canal": null,
+          "Vinculado por": null,
+          "Vinculado en": null,
+          "Actualizado por": options.actor,
+          "Última actualización": ahora,
+        },
+      }],
+    }),
+  });
+  const publicacion = respuesta.records?.[0] ? mapPublicacion(respuesta.records[0]) : null;
   if (!publicacion) throw new Error("Airtable no devolvió el anuncio.");
   return publicacion;
 }

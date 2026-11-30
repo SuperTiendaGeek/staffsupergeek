@@ -100,6 +100,16 @@ export type Publicacion = {
   versionTienda?: number | null;
   retiradoPor?: string;
   fechaRetirado?: string;
+  /** Vínculo con el producto del canal (hoy: Shopify, 30-nov-2026). "ID en el canal" = producto. */
+  idCanal?: string;
+  varianteIdCanal?: string;
+  inventarioIdCanal?: string;
+  /** "Estado en el canal" leído del canal: Activo · Pausado · Cerrado · No se pudo revisar. */
+  estadoCanal?: string;
+  /** SKU que tenía en el canal antes de corregirlo al del portal. */
+  skuCanalAntes?: string;
+  vinculadoPor?: string;
+  vinculadoEn?: string;
 };
 
 /** Lo que un anuncio necesita de cada unidad (se arma en el servidor desde la ficha). */
