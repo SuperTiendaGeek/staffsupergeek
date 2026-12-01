@@ -42,7 +42,12 @@ export type DocumentoResumen = {
 
 export type ListadoDocumentos = {
   documentos: DocumentoResumen[];
+  /** Solo lo que tiene valor (ver cuentaEnTotal en busqueda.ts). */
   suma:       number;
+  /** Mes mostrado al navegar ("aaaa-mm"); vacío al buscar. */
+  mes:        string;
+  /** Al buscar: hay más coincidencias que las que se muestran. */
+  hayMas:     boolean;
 };
 
 export type OpcionesListado = {
@@ -54,6 +59,8 @@ export type OpcionesListado = {
    *  propósito. Proformas y recibos no tienen campo Ambiente y no se ven
    *  afectados por esta bandera. */
   incluirPruebas?: boolean;
+  /** "aaaa-mm" a navegar (sin búsqueda). Por defecto, el mes actual en Ecuador. */
+  mes?: string;
 };
 
 // ─── Detalle (cuerpo) para el visualizador flotante ──────────────────────────

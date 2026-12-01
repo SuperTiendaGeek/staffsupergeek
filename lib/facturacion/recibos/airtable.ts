@@ -3,6 +3,7 @@ import "server-only";
 // Persistencia de recibos en Airtable — tabla "Recibos" (base SUPER GEEK ADM).
 // Documento interno; se referencia POR NOMBRE.
 
+import { formulaMes, formulaTexto } from "../documentos/busqueda";
 import type { CrearReciboInput, ReciboRegistro, EstadoRecibo, LineaRecibo, OrigenRecibo } from "./types";
 import { totalRecibo } from "./calculos";
 
@@ -120,7 +121,7 @@ export async function marcarReciboAnulado(recordId: string): Promise<void> {
 
 // ─── Listar / obtener ────────────────────────────────────────────────────────
 
-export type FiltrosRecibo = { cliente?: string; numero?: string; estado?: string; pageSize?: number; offset?: string };
+export type FiltrosRecibo = { cliente?: string; numero?: string; estado?: string; pageSize?: number; offset?: string; texto?: string; mes?: string };
 export type ListadoRecibos = { recibos: ReciboRegistro[]; offset?: string };
 
 export async function listarRecibos(filtros: FiltrosRecibo = {}): Promise<ListadoRecibos> {
@@ -129,6 +130,8 @@ export async function listarRecibos(filtros: FiltrosRecibo = {}): Promise<Listad
   if (filtros.estado)  conditions.push(`{Estado} = "${filtros.estado}"`);
   if (filtros.numero)  conditions.push(`SEARCH("${filtros.numero.replace(/"/g, '\\"')}",{Número})`);
   if (filtros.cliente) conditions.push(`OR(SEARCH("${filtros.cliente.replace(/"/g, '\\"').toLowerCase()}",LOWER({Cliente Nombre})),SEARCH("${filtros.cliente.replace(/"/g, '\\"')}",{Cliente Identificación}))`);
+  if (filtros.texto?.trim()) conditions.push(formulaTexto(filtros.texto, ["Número", "Cliente Nombre", "Cliente Identificación", "Cliente Correo"]));
+  if (filtros.mes) conditions.push(formulaMes(filtros.mes, "Fecha"));
   const formula = conditions.length === 0 ? "" : conditions.length === 1 ? conditions[0] : `AND(${conditions.join(",")})`;
 
   const params = new URLSearchParams({ "sort[0][field]": "Secuencial", "sort[0][direction]": "desc", pageSize: String(Math.min(filtros.pageSize ?? 50, 100)) });

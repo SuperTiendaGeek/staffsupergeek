@@ -11,7 +11,10 @@
 //   · Listado unificado con badge de tipo. Al seleccionar una fila, la barra
 //     superior habilita las acciones propias de ese tipo.
 //   · El buscador es universal (nombre, cédula/RUC, correo, número) y trasciende
-//     los chips: al escribir, busca en todos los tipos a la vez.
+//     los chips: al escribir, busca en todos los tipos a la vez, en TODO el
+//     historial (fórmula en Airtable, no los últimos 100 en memoria).
+//   · Sin búsqueda se navega por mes (‹ mes ›): antes solo se veían los últimos
+//     50 documentos y no había forma de llegar a los anteriores.
 //
 // Esta pantalla NO emite documentos ni toca el flujo de producción: solo lista
 // y dispara acciones sobre endpoints ya existentes.
@@ -26,6 +29,7 @@ import { NuevoDocumentoModal, type TipoNuevoDocumento } from "@/components/factu
 import { ImprimirEtiquetaMantenimientoModal } from "@/components/print/ImprimirEtiquetaMantenimientoModal";
 import { reservaVencida } from "@/lib/facturacion/reservas/reglas";
 import { SolicitarAnulacion } from "./SolicitarAnulacion";
+import { etiquetaMes, mesActualEcuador, moverMes } from "@/lib/facturacion/documentos/busqueda";
 
 // ─── Presentación ─────────────────────────────────────────────────────────────
 
@@ -109,9 +113,7 @@ const btnDanger = "rounded-full border border-[#3A3A36] px-3 py-1.5 text-xs text
 const btnOff   = "rounded-full border border-[#2A2A22] px-3 py-1.5 text-xs text-[#555] cursor-not-allowed whitespace-nowrap";
 
 function BarraAcciones({ doc, accion, onPost, onDelete, onAbrirBorrador, soloAcciones = false }: AccionesProps) {
-  if (!doc) {
-    return <span className="text-xs text-[#555] italic">Selecciona un documento para ver sus acciones</span>;
-  }
+  if (!doc) return null;
 
   const ocupado = !!accion;
 
@@ -253,6 +255,9 @@ export function DocumentosFacturacion({ consumidorFinalLimite = 50 }: { consumid
   const [incluirPruebas, setIncluirPruebas] = useState(false);
   const [docs, setDocs]             = useState<DocumentoResumen[]>([]);
   const [suma, setSuma]             = useState(0);
+  const mesHoy                      = mesActualEcuador();
+  const [mes, setMes]               = useState(mesHoy);
+  const [hayMas, setHayMas]         = useState(false);
   const [cargando, setCargando]     = useState(false);
   const [error, setError]           = useState<string | null>(null);
   const [selId, setSelId]           = useState<string | null>(null);
@@ -267,19 +272,25 @@ export function DocumentosFacturacion({ consumidorFinalLimite = 50 }: { consumid
   const buscando = qAplicado.trim() !== "";
   const seleccionado = docs.find((d) => d.recordId === selId) ?? null;
 
-  const cargar = useCallback(async (g: GrupoVista, query: string, pruebas: boolean) => {
+  // Solo se aplica la ÚLTIMA respuesta: al pasar rápido de mes o escribir,
+  // una respuesta lenta no puede pisar a una más nueva.
+  const pedidoRef = useRef(0);
+  const cargar = useCallback(async (g: GrupoVista, query: string, pruebas: boolean, m: string) => {
+    const pedido = ++pedidoRef.current;
     setCargando(true); setError(null);
-    const params = new URLSearchParams({ grupo: g });
+    const params = new URLSearchParams({ grupo: g, mes: m });
     if (query.trim()) params.set("q", query.trim());
     if (pruebas) params.set("pruebas", "1");
     try {
       const r = await fetch(`/api/facturacion/documentos?${params}`);
-      const d = await r.json() as { success: boolean; data?: { documentos: DocumentoResumen[]; suma: number }; error?: string };
+      const d = await r.json() as { success: boolean; data?: { documentos: DocumentoResumen[]; suma: number; hayMas?: boolean }; error?: string };
+      if (pedido !== pedidoRef.current) return;
       if (!d.success || !d.data) { setError(d.error ?? "Error al cargar"); setDocs([]); return; }
       setDocs(d.data.documentos);
       setSuma(d.data.suma);
-    } catch { setError("Error de red al cargar los documentos"); setDocs([]); }
-    finally { setCargando(false); }
+      setHayMas(!!d.data.hayMas);
+    } catch { if (pedido === pedidoRef.current) { setError("Error de red al cargar los documentos"); setDocs([]); } }
+    finally { if (pedido === pedidoRef.current) setCargando(false); }
   }, []);
 
   // Contador de anulaciones pendientes (una vez al montar y tras cada acción).
@@ -314,7 +325,7 @@ export function DocumentosFacturacion({ consumidorFinalLimite = 50 }: { consumid
   }, [q]);
 
   // Recargar al cambiar grupo, búsqueda aplicada o el interruptor de pruebas.
-  useEffect(() => { cargar(grupo, qAplicado, incluirPruebas); setSelId(null); setDetalleDoc(null); }, [grupo, qAplicado, incluirPruebas, cargar]);
+  useEffect(() => { cargar(grupo, qAplicado, incluirPruebas, mes); setSelId(null); setDetalleDoc(null); }, [grupo, qAplicado, incluirPruebas, mes, cargar]);
 
   function onPost(url: string, label: string, body?: Record<string, unknown>) {
     setAccion(label); setMsg(null); setErrMsg(null);
@@ -323,7 +334,7 @@ export function DocumentosFacturacion({ consumidorFinalLimite = 50 }: { consumid
       : { method: "POST" })
       .then((r) => r.json())
       .then((d: { success: boolean; error?: string }) => {
-        if (d.success) { setMsg(`${label} · listo`); cargar(grupo, qAplicado, incluirPruebas); cargarPendientes(); }
+        if (d.success) { setMsg(`${label} · listo`); cargar(grupo, qAplicado, incluirPruebas, mes); cargarPendientes(); }
         else setErrMsg(d.error ?? "Error");
       })
       .catch(() => setErrMsg("Error de red"))
@@ -336,7 +347,7 @@ export function DocumentosFacturacion({ consumidorFinalLimite = 50 }: { consumid
     fetch(url, { method: "DELETE" })
       .then((r) => r.json())
       .then((d: { success: boolean; error?: string }) => {
-        if (d.success) { setMsg("Borrador eliminado"); setSelId(null); setDetalleDoc(null); cargar(grupo, qAplicado, incluirPruebas); }
+        if (d.success) { setMsg("Borrador eliminado"); setSelId(null); setDetalleDoc(null); cargar(grupo, qAplicado, incluirPruebas, mes); }
         else setErrMsg(d.error ?? "Error al eliminar");
       })
       .catch(() => setErrMsg("Error de red"))
@@ -345,7 +356,7 @@ export function DocumentosFacturacion({ consumidorFinalLimite = 50 }: { consumid
 
   function cerrarNuevoDocumento() {
     setNuevoDocumento(null);
-    cargar(grupo, qAplicado, incluirPruebas);
+    cargar(grupo, qAplicado, incluirPruebas, mes);
     cargarPendientes();
   }
 
@@ -358,126 +369,136 @@ export function DocumentosFacturacion({ consumidorFinalLimite = 50 }: { consumid
     <div className="min-h-screen bg-[#151510] text-[#F5F5F5] p-4 md:p-6">
       {/* ── Barra fija superior ── */}
       <div className="sticky top-0 z-20 -mx-4 md:-mx-6 px-4 md:px-6 pb-3 pt-1 bg-[#151510]/95 backdrop-blur border-b border-[#2A2A22]">
-        <div className="flex items-center gap-3 mb-3">
+        <div className="mb-2 flex flex-wrap items-center gap-2 md:flex-nowrap md:gap-3">
           <h1 className="text-lg font-bold text-[#D7FF4F] whitespace-nowrap">Facturación</h1>
-          <div className="flex-1 relative">
+          <div className="relative order-last w-full min-w-0 md:order-none md:w-auto md:flex-1">
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
+              aria-label="Buscar documentos"
               placeholder="Buscar por cliente, cédula/RUC, correo o número de documento…"
-              className="w-full rounded-lg border border-[#2A2A22] bg-[#1A1A16] px-4 py-2 text-sm text-[#F5F5F5] placeholder-[#555] focus:border-[#D7FF4F]/50 focus:outline-none"
+              className="w-full min-w-0 rounded-lg border border-[#2A2A22] bg-[#1A1A16] py-2 pl-3 pr-9 text-sm text-[#F5F5F5] placeholder-[#555] focus:border-[#D7FF4F]/50 focus:outline-none"
             />
             {q && (
-              <button onClick={() => setQ("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-[#555] hover:text-[#F5F5F5]">✕</button>
+              <button type="button" aria-label="Limpiar búsqueda" onClick={() => setQ("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-[#555] hover:text-[#F5F5F5]">✕</button>
             )}
           </div>
           <button
             onClick={() => setNuevoDocumento({ tipoInicial: "factura", borradorId: null })}
-            className="rounded-full border border-[#D7FF4F] bg-[#D7FF4F] px-4 py-2 text-sm font-bold text-[#151515] hover:brightness-105 whitespace-nowrap"
+            className="ml-auto whitespace-nowrap rounded-full border border-[#D7FF4F] bg-[#D7FF4F] px-3 py-2 text-xs font-bold text-[#151515] hover:brightness-105 md:ml-0 md:px-4 md:text-sm"
           >
             + Nuevo documento
           </button>
         </div>
 
-        {/* Acciones contextuales */}
-        <div className="min-h-[34px] flex items-center">
-          <BarraAcciones doc={seleccionado} accion={accion} onPost={onPost} onDelete={onDelete} onAbrirBorrador={abrirBorradorParaFacturar} />
-        </div>
+        {/* Acciones del documento seleccionado: aparecen al elegir una fila. */}
+        {seleccionado && (
+          <div key={seleccionado.recordId} className="mb-1 flex flex-wrap items-center gap-2 animate-[sg-entrada_160ms_ease-out]">
+            <span className="text-xs font-mono text-[#777] whitespace-nowrap">{seleccionado.numero || "borrador"}</span>
+            <BarraAcciones doc={seleccionado} accion={accion} onPost={onPost} onDelete={onDelete} onAbrirBorrador={abrirBorradorParaFacturar} />
+          </div>
+        )}
       </div>
 
       {/* Feedback de acciones */}
-      {msg && <p className="mt-3 rounded-lg bg-emerald-900/30 border border-emerald-700/40 px-3 py-2 text-sm text-emerald-300">{msg}</p>}
-      {errMsg && <p className="mt-3 rounded-lg bg-red-900/30 border border-red-700/40 px-3 py-2 text-sm text-red-300">{errMsg}</p>}
+      {msg && <p className="mt-2 rounded-lg bg-emerald-900/30 border border-emerald-700/40 px-3 py-1.5 text-sm text-emerald-300 animate-[sg-entrada_160ms_ease-out]">{msg}</p>}
+      {errMsg && <p className="mt-2 rounded-lg bg-red-900/30 border border-red-700/40 px-3 py-1.5 text-sm text-red-300 animate-[sg-sacudir_240ms_ease-out]">{errMsg}</p>}
 
-      {/* ── Chips de grupo + anulaciones ── */}
-      <div className="flex items-center gap-2 flex-wrap mt-4 mb-4">
-        {CHIPS.map((c) => {
-          const activo = !buscando && grupo === c.id;
-          return (
+      {/* ── Barra de navegación: grupo · mes · total · accesos ── */}
+      <div className="flex items-center gap-2 flex-wrap mt-3 mb-3">
+        <div className={`inline-flex rounded-full border border-[#3A3A36] p-0.5 transition-opacity ${buscando ? "opacity-50" : ""}`} role="tablist">
+          {CHIPS.map((c) => {
+            const activo = !buscando && grupo === c.id;
+            return (
+              <button
+                key={c.id}
+                role="tab"
+                aria-selected={activo}
+                title={c.hint || undefined}
+                onClick={() => { setQ(""); setGrupo(c.id); }}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors duration-150 ${
+                  activo ? "bg-[#D7FF4F] text-[#151515]" : "text-[#A7A7A7] hover:text-[#F5F5F5]"
+                }`}
+              >
+                {c.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {buscando ? (
+          <span className="rounded-full border border-[#D7FF4F]/40 bg-[#D7FF4F]/10 px-3 py-1 text-xs text-[#D7FF4F] animate-[sg-entrada_160ms_ease-out]">
+            Todos los tipos y fechas
+          </span>
+        ) : (
+          <div className="inline-flex items-center rounded-full border border-[#3A3A36]">
+            <button onClick={() => setMes((m) => moverMes(m, -1))} className="px-2.5 py-1 text-sm text-[#A7A7A7] hover:text-[#D7FF4F]" aria-label="Mes anterior">‹</button>
             <button
-              key={c.id}
-              onClick={() => { setQ(""); setGrupo(c.id); }}
-              className={`rounded-full px-4 py-1.5 text-sm transition ${
-                activo
-                  ? "bg-[#D7FF4F]/15 text-[#D7FF4F] border border-[#D7FF4F]/50"
-                  : "border border-[#3A3A36] text-[#A7A7A7] hover:border-[#D7FF4F]/40 hover:text-[#F5F5F5]"
-              }`}
+              onClick={() => setMes(mesHoy)}
+              disabled={mes === mesHoy}
+              title={mes === mesHoy ? undefined : "Volver al mes actual"}
+              className="min-w-[8.5rem] px-1 py-1 text-xs font-medium text-[#F5F5F5] disabled:cursor-default"
             >
-              {c.label}{c.hint && <span className="text-[#666]"> · {c.hint}</span>}
+              <span key={mes} className="inline-block animate-[sg-entrada_160ms_ease-out]">{etiquetaMes(mes)}</span>
             </button>
-          );
-        })}
-        <div className="ml-auto flex items-center gap-2 flex-wrap">
-          <label className="flex items-center gap-1.5 text-xs text-[#A7A7A7] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={incluirPruebas}
-              onChange={(e) => setIncluirPruebas(e.target.checked)}
-              className="h-3.5 w-3.5 accent-yellow-500"
-            />
-            Mostrar documentos de prueba
-          </label>
+            <button onClick={() => setMes((m) => moverMes(m, 1))} disabled={mes >= mesHoy} className="px-2.5 py-1 text-sm text-[#A7A7A7] hover:text-[#D7FF4F] disabled:opacity-30 disabled:hover:text-[#A7A7A7]" aria-label="Mes siguiente">›</button>
+          </div>
+        )}
+
+        <span className="flex items-center gap-1.5 text-xs text-[#888]" title="Total de lo autorizado o vigente; no suma borradores, devueltas ni anuladas.">
+          {cargando && <Spinner />}
+          <span className="text-[#F5F5F5] font-semibold">{docs.length}</span> doc.
+          <span className="text-[#555]">·</span>
+          <span key={suma} className="text-[#D7FF4F] font-semibold animate-[sg-destello_700ms_ease-out] rounded px-0.5">{mon(suma)}</span>
+        </span>
+
+        <div className="ml-auto flex items-center gap-1.5 flex-wrap">
+          <button
+            onClick={() => setIncluirPruebas((v) => !v)}
+            aria-pressed={incluirPruebas}
+            title="Incluir facturas y notas de crédito del ambiente de PRUEBAS"
+            className={`rounded-full border px-3 py-1 text-xs transition-colors ${incluirPruebas ? "border-yellow-600/60 bg-yellow-900/30 text-yellow-300" : "border-[#3A3A36] text-[#777] hover:text-[#F5F5F5]"}`}
+          >
+            Pruebas
+          </button>
           <Link
             href="/facturacion/reservas"
-            className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-sm transition ${reservasVencidas > 0 ? "border-red-700/50 text-red-300 hover:border-red-400" : "border-[#3A3A36] text-[#A7A7A7] hover:border-[#D7FF4F]/40 hover:text-[#F5F5F5]"}`}
+            className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition ${reservasVencidas > 0 ? "border-red-700/50 text-red-300 hover:border-red-400" : "border-[#3A3A36] text-[#A7A7A7] hover:border-[#D7FF4F]/40 hover:text-[#F5F5F5]"}`}
           >
-            📦 Reservas{reservasVencidas > 0 && <span className="rounded-full bg-red-500/20 px-2 text-xs font-bold">{reservasVencidas} vencidas</span>}
+            📦 Reservas{reservasVencidas > 0 && <span className="rounded-full bg-red-500/20 px-1.5 font-bold">{reservasVencidas} vencidas</span>}
           </Link>
           <Link
             href="/facturacion/historial"
-            className="flex items-center gap-2 rounded-full border border-[#3A3A36] px-3 py-1.5 text-sm text-[#A7A7A7] hover:border-[#D7FF4F]/40 hover:text-[#F5F5F5] transition"
+            className="flex items-center gap-1.5 rounded-full border border-[#3A3A36] px-3 py-1 text-xs text-[#A7A7A7] hover:border-[#D7FF4F]/40 hover:text-[#F5F5F5] transition"
             title="Reporte por rango de fechas, reintentar facturas atascadas en el SRI y sincronización de inventario"
           >
-            📊 Historial / reporte
+            📊 Historial
           </Link>
           <Link
             href="/facturacion/anulaciones"
-            className="flex items-center gap-2 rounded-full border border-yellow-700/40 px-3 py-1.5 text-sm text-yellow-300 hover:border-yellow-400 transition"
+            className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition ${pendientes > 0 ? "border-yellow-700/40 text-yellow-300 hover:border-yellow-400" : "border-[#3A3A36] text-[#A7A7A7] hover:border-[#D7FF4F]/40 hover:text-[#F5F5F5]"}`}
           >
-            ⏳ Anulaciones pendientes{pendientes > 0 && <span className="rounded-full bg-yellow-500/20 px-2 text-xs font-bold">{pendientes}</span>}
+            ⏳ Anulaciones{pendientes > 0 && <span className="rounded-full bg-yellow-500/20 px-1.5 font-bold">{pendientes}</span>}
           </Link>
         </div>
       </div>
 
-      {/* Aviso: interruptor de pruebas encendido — mezcla ventas reales con
-          documentos de PRUEBAS. La señal tiene que notarse de un vistazo:
-          antes de esto, la única pista era un texto gris de 10px por
-          documento en el modal de detalle. */}
+      {/* Avisos de una línea: solo cuando aplican. */}
       {incluirPruebas && (
-        <div className="mb-4 rounded-xl border border-yellow-700/50 bg-yellow-900/20 px-3 py-2.5 flex items-start gap-2">
-          <span className="text-yellow-400 text-base leading-none mt-0.5">⚠</span>
-          <div>
-            <p className="text-sm font-semibold text-yellow-300">Viendo también documentos de PRUEBAS</p>
-            <p className="text-xs text-yellow-200/70 mt-0.5">
-              No son ventas reales. Cada documento de ese ambiente lleva su etiqueta <span className="font-semibold">PRUEBAS</span> en el listado.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Aviso de modo búsqueda */}
-      {buscando && (
-        <p className="mb-3 text-xs text-[#888]">
-          Buscando <span className="text-[#D7FF4F]">«{qAplicado}»</span> en todos los tipos de documento. Limpia la búsqueda para volver a navegar por grupo.
+        <p className="mb-2 rounded-lg border border-yellow-700/50 bg-yellow-900/20 px-3 py-1.5 text-xs text-yellow-300 animate-[sg-entrada_160ms_ease-out]">
+          ⚠ <span className="font-semibold">PRUEBAS</span>: no son ventas reales.
         </p>
       )}
-
-      {/* ── Resumen ── */}
-      <div className="grid grid-cols-2 gap-3 mb-4">
-        <div className="rounded-xl border border-[#2A2A22] bg-[#1A1A16] p-3">
-          <p className="text-xs text-[#666]">Documentos en pantalla</p>
-          <p className="text-2xl font-bold text-[#F5F5F5]">{docs.length}</p>
-        </div>
-        <div className="rounded-xl border border-[#2A2A22] bg-[#1A1A16] p-3">
-          <p className="text-xs text-[#666]">Suma de totales</p>
-          <p className="text-2xl font-bold text-[#D7FF4F]">{mon(suma)}</p>
-        </div>
-      </div>
+      {buscando && hayMas && (
+        <p className="mb-2 rounded-lg border border-[#3A3A36] bg-[#1A1A16] px-3 py-1.5 text-xs text-[#A7A7A7] animate-[sg-entrada_160ms_ease-out]">
+          Hay más coincidencias de las que se muestran. Escribe más del nombre, la cédula o el número.
+        </p>
+      )}
 
       {error && <div className="rounded-xl border border-red-700/40 bg-red-900/20 px-4 py-3 text-sm text-red-300 mb-4">{error}</div>}
 
       {/* ── Listado ── */}
-      <div className="rounded-xl border border-[#2A2A22] bg-[#1A1A16] overflow-hidden">
+      <div className={`rounded-xl border border-[#2A2A22] bg-[#1A1A16] overflow-hidden transition-opacity duration-150 ${cargando && docs.length > 0 ? "opacity-50" : ""}`}>
         <div className="hidden md:grid grid-cols-[104px_minmax(0,1.6fr)_minmax(0,1.4fr)_92px_96px_104px] gap-3 px-4 py-2 border-b border-[#2A2A22] text-xs font-semibold text-[#555] uppercase tracking-wider">
           <span>Tipo</span><span>Cliente</span><span>Número</span><span>Fecha</span><span className="text-right">Total</span><span className="text-right">Estado</span>
         </div>
@@ -485,29 +506,30 @@ export function DocumentosFacturacion({ consumidorFinalLimite = 50 }: { consumid
         {cargando && docs.length === 0 ? (
           <div className="flex items-center justify-center py-16 text-[#555]"><Spinner /><span className="ml-2 text-sm">Cargando…</span></div>
         ) : docs.length === 0 ? (
-          <div className="py-16 text-center text-sm text-[#555]">{buscando ? "No hay documentos que coincidan con la búsqueda." : "Aún no hay documentos en este grupo."}</div>
+          <div className="py-12 text-center text-sm text-[#555]">{buscando ? "Sin resultados." : `Sin documentos en ${etiquetaMes(mes).toLowerCase()}.`}</div>
         ) : (
-          docs.map((d) => {
+          docs.map((d, i) => {
             const sel = d.recordId === selId;
             return (
               <button
                 key={`${d.tipo}-${d.recordId}`}
                 onClick={() => { setSelId(d.recordId); setDetalleDoc(d); }}
-                className={`w-full text-left px-4 py-2 border-b border-[#2A2A22] last:border-0 transition-colors md:grid md:grid-cols-[104px_minmax(0,1.6fr)_minmax(0,1.4fr)_92px_96px_104px] md:gap-3 md:items-center ${sel ? "bg-[#D7FF4F]/10" : "hover:bg-[#1F1F1A]"}`}
+                style={{ animationDelay: `${Math.min(i, 20) * 12}ms`, animationFillMode: "backwards" }}
+                className={`w-full text-left px-4 py-2 border-b animate-[sg-entrada_180ms_ease-out] border-[#2A2A22] last:border-0 transition-colors md:grid md:grid-cols-[104px_minmax(0,1.6fr)_minmax(0,1.4fr)_92px_96px_104px] md:gap-3 md:items-center ${sel ? "bg-[#D7FF4F]/10" : "hover:bg-[#1F1F1A]"}`}
               >
                 {/* Móvil */}
                 <div className="md:hidden flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-1.5">
+                  <span className="flex shrink-0 items-center gap-1.5">
                     <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${TIPO_BADGE[d.tipo]}`}>{TIPO_LABEL[d.tipo]}</span>
                     {d.ambiente === "PRUEBAS" && <AmbienteBadge ambiente={d.ambiente} />}
                   </span>
-                  <span className="flex-1 truncate text-sm text-[#F5F5F5]">{d.clienteNombre || "—"}</span>
-                  <span className="text-sm font-bold text-[#D7FF4F]">{mon(d.total)}</span>
+                  <span className="min-w-0 flex-1 truncate text-sm text-[#F5F5F5]">{d.clienteNombre || "—"}</span>
+                  <span className="shrink-0 text-sm font-bold text-[#D7FF4F]">{mon(d.total)}</span>
                 </div>
-                <div className="md:hidden mt-0.5 text-xs font-mono text-[#777] truncate">{d.numero || "borrador"} · {fmt(d.fecha)} · <span className={estadoColor(d.estado)}>{estadoLabel(d)}</span></div>
+                <div className="md:hidden mt-0.5 text-[11px] font-mono text-[#777] truncate">{d.numero || "borrador"} · {fmt(d.fecha)} · <span className={estadoColor(d.estado)}>{estadoLabel(d)}</span></div>
 
                 {/* Escritorio */}
-                <span className="hidden md:flex items-center gap-1.5">
+                <span className="hidden md:flex flex-wrap items-center gap-1.5">
                   <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${TIPO_BADGE[d.tipo]}`}>{TIPO_LABEL[d.tipo]}</span>
                   {d.ambiente === "PRUEBAS" && <AmbienteBadge ambiente={d.ambiente} />}
                 </span>

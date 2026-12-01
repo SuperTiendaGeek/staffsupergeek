@@ -3,6 +3,7 @@ import "server-only";
 // Persistencia de proformas en Airtable — tabla "Proformas" (base SUPER GEEK ADM).
 // Documento interno; se referencia POR NOMBRE, como todo el sistema.
 
+import { formulaMes, formulaTexto } from "../documentos/busqueda";
 import type { CrearProformaInput, ProformaRegistro, EstadoProforma } from "./types";
 import { calcularTotalesProforma } from "./calculos";
 
@@ -101,7 +102,7 @@ export async function adjuntarPdfProforma(recordId: string, filename: string, ba
 
 // ─── Listar / obtener ────────────────────────────────────────────────────────
 
-export type FiltrosProforma = { cliente?: string; numero?: string; estado?: string; pageSize?: number; offset?: string };
+export type FiltrosProforma = { cliente?: string; numero?: string; estado?: string; pageSize?: number; offset?: string; texto?: string; mes?: string };
 export type ListadoProformas = { proformas: ProformaRegistro[]; offset?: string };
 
 export async function listarProformas(filtros: FiltrosProforma = {}): Promise<ListadoProformas> {
@@ -110,6 +111,8 @@ export async function listarProformas(filtros: FiltrosProforma = {}): Promise<Li
   if (filtros.estado)  conditions.push(`{Estado} = "${filtros.estado}"`);
   if (filtros.numero)  conditions.push(`SEARCH("${filtros.numero.replace(/"/g, '\\"')}",{Número})`);
   if (filtros.cliente) conditions.push(`OR(SEARCH("${filtros.cliente.replace(/"/g, '\\"').toLowerCase()}",LOWER({Cliente Nombre})),SEARCH("${filtros.cliente.replace(/"/g, '\\"')}",{Cliente Identificación}))`);
+  if (filtros.texto?.trim()) conditions.push(formulaTexto(filtros.texto, ["Número", "Cliente Nombre", "Cliente Identificación", "Cliente Correo"]));
+  if (filtros.mes) conditions.push(formulaMes(filtros.mes, "Fecha"));
   const formula = conditions.length === 0 ? "" : conditions.length === 1 ? conditions[0] : `AND(${conditions.join(",")})`;
 
   const params = new URLSearchParams({

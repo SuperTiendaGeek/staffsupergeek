@@ -1,4 +1,5 @@
 import "server-only";
+import { formulaMes, formulaTexto } from "../documentos/busqueda";
 
 // Persistencia de notas de crédito en Airtable — tabla "Notas de Crédito
 // Electrónicas" (base SUPER GEEK ADM, la misma de todo el sistema).
@@ -470,6 +471,10 @@ export type FiltrosNotaCredito = {
   estado?:  string;
   pageSize?: number;
   offset?:  string;
+  /** Buscador de la pantalla de Facturación (incluye el número de la factura que corrige). */
+  texto?:   string;
+  /** "aaaa-mm": solo las de ese mes (por Fecha de Emisión). */
+  mes?:     string;
 };
 
 function str(v: unknown): string {
@@ -603,6 +608,10 @@ export async function listarNotasCredito(filtros: FiltrosNotaCredito = {}): Prom
     const esc = filtros.cliente.replace(/"/g, '\\"').toLowerCase();
     conditions.push(`OR(SEARCH("${esc}",LOWER({Cliente Nombre})),SEARCH("${esc}",{Cliente Identificación}))`);
   }
+  if (filtros.texto?.trim()) {
+    conditions.push(formulaTexto(filtros.texto, ["Número de Nota de Crédito", "Factura Modificada (Número)", "Cliente Nombre", "Cliente Identificación", "Cliente Correo"]));
+  }
+  if (filtros.mes) conditions.push(formulaMes(filtros.mes, "Fecha de Emisión"));
   const formula = conditions.length === 0 ? "" : conditions.length === 1 ? conditions[0] : `AND(${conditions.join(",")})`;
 
   const params = new URLSearchParams({

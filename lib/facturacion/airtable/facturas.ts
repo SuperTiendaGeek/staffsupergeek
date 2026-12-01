@@ -3,6 +3,7 @@ import "server-only";
 // Cliente Airtable para la tabla "Facturas Electrónicas" en la base SUPER GEEK ADM.
 // Reutiliza AIRTABLE_API_KEY + AIRTABLE_BASE_ID (mismas credenciales que lib/airtable.ts).
 
+import { formulaMes, formulaTexto } from "../documentos/busqueda";
 import type { MensajeSRI } from "../sri/recepcion";
 import { etiquetaAirtable, codigoDesdeAirtable } from "../reglas/identificacion";
 
@@ -117,6 +118,10 @@ export type FiltrosHistorial = {
   ambiente?:     "PRUEBAS" | "PRODUCCIÓN";
   pageSize?:     number;
   offset?:       string;   // Airtable cursor
+  /** Buscador de la pantalla de Facturación: nombre, cédula/RUC, correo o número. */
+  texto?:        string;
+  /** "aaaa-mm": solo las de ese mes (por Fecha de Emisión). */
+  mes?:          string;
 };
 
 export type ListadoFacturas = {
@@ -505,6 +510,10 @@ export async function listarFacturas(filtros: FiltrosHistorial = {}): Promise<Li
       `OR(SEARCH("${esc}",LOWER({Cliente - Nombre})),SEARCH("${esc}",{Cliente - Identificación}))`
     );
   }
+  if (filtros.texto?.trim()) {
+    conditions.push(formulaTexto(filtros.texto, ["Número de Factura", "Cliente - Nombre", "Cliente - Identificación", "Cliente - Correo"]));
+  }
+  if (filtros.mes) conditions.push(formulaMes(filtros.mes, "Fecha de Emisión"));
 
   const formula = conditions.length === 0
     ? ""

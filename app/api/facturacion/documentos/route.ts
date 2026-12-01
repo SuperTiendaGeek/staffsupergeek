@@ -5,7 +5,7 @@ import type { GrupoVista }           from "@/lib/facturacion/documentos/tipos";
 
 export const dynamic = "force-dynamic";
 
-// GET /api/facturacion/documentos?grupo=ventas|proformas|nc&q=...&pruebas=1
+// GET /api/facturacion/documentos?grupo=ventas|proformas|nc&mes=aaaa-mm&q=...&pruebas=1
 // Listado unificado para la pantalla única. Cuando q está presente, el buscador
 // es universal (nombre, cédula/RUC, correo, número) y trasciende el grupo.
 // ?pruebas=1 muestra también los documentos de ambiente PRUEBAS — ocultos por
@@ -19,9 +19,10 @@ export async function GET(request: Request) {
   const grupo: GrupoVista = grupoRaw === "proformas" || grupoRaw === "nc" ? grupoRaw : "ventas";
   const q = params.get("q") ?? undefined;
   const incluirPruebas = params.get("pruebas") === "1";
+  const mes = params.get("mes") ?? undefined;   // validado en listarDocumentos
 
   try {
-    const data = await listarDocumentos({ grupo, q, incluirPruebas });
+    const data = await listarDocumentos({ grupo, q, incluirPruebas, mes });
     return NextResponse.json({ success: true, data });
   } catch (e) {
     console.error("[/api/facturacion/documentos GET]", e);
