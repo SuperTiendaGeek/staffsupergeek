@@ -25,6 +25,7 @@ import { TIPO_LABEL } from "@/lib/facturacion/documentos/tipos";
 import { NuevoDocumentoModal, type TipoNuevoDocumento } from "@/components/facturacion/NuevoDocumentoModal";
 import { ImprimirEtiquetaMantenimientoModal } from "@/components/print/ImprimirEtiquetaMantenimientoModal";
 import { reservaVencida } from "@/lib/facturacion/reservas/reglas";
+import { SolicitarAnulacion } from "./SolicitarAnulacion";
 
 // ─── Presentación ─────────────────────────────────────────────────────────────
 
@@ -143,9 +144,12 @@ function BarraAcciones({ doc, accion, onPost, onDelete, onAbrirBorrador, soloAcc
         )}
         {emitida && <Link href={`/facturacion/nota-credito/${doc.recordId}`} className={btnLink}>↩ Nota de crédito</Link>}
         {emitida && (
-          <button disabled={ocupado} onClick={() => onPost(`/api/facturacion/anulaciones/${doc.recordId}`, "Solicitar anulación", { accion: "solicitar" })} className={btnDanger}>
-            {accion === "Solicitar anulación" ? "Registrando…" : "⊘ Solicitar anulación"}
-          </button>
+          <SolicitarAnulacion
+            recordId={doc.recordId}
+            ocupado={ocupado}
+            solicitando={accion === "Solicitar anulación"}
+            onSolicitar={() => onPost(`/api/facturacion/anulaciones/${doc.recordId}`, "Solicitar anulación", { accion: "solicitar" })}
+          />
         )}
       </div>
     );

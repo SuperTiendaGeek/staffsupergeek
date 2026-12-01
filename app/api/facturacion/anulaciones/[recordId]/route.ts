@@ -1,7 +1,7 @@
 import { NextResponse }              from "next/server";
 import { requireFacturacionSession } from "@/lib/facturacion/api-auth";
 import { obtenerFactura, actualizarEstadoFactura } from "@/lib/facturacion/airtable/facturas";
-import { actualizarEstadoAnulacion } from "@/lib/facturacion/anulaciones/airtable";
+import { actualizarEstadoAnulacion, revisarAnulacionFactura, retirarSolicitudAnulacion } from "@/lib/facturacion/anulaciones/airtable";
 import { dentroDelPlazoAnulacion }   from "@/lib/facturacion/anulaciones/fechas";
 import { revertirInventarioFacturaAnulada, revertirContableFacturaAnulada } from "@/lib/facturacion/anulaciones/reverso";
 import { getFacturacionConfig }      from "@/lib/facturacion/config";
@@ -12,7 +12,7 @@ import { leerOrigenDeLineas, reabrirOrigenTrasAnulacion, type OrigenDocumento } 
 export const dynamic = "force-dynamic";
 
 // POST /api/facturacion/anulaciones/[recordId]
-// Body: { accion: "solicitar" | "confirmar" | "rechazar" }
+// Body: { accion: "solicitar" | "confirmar" | "rechazar" | "retirar" }
 //
 // - solicitar: registra la intención de anular en el portal SRI (Estado
 //   Anulación = Solicitada). La factura sigue AUTORIZADA. Bloquea consumidor
@@ -20,8 +20,9 @@ export const dynamic = "force-dynamic";
 // - confirmar: el usuario confirmó que el SRI la anuló → Estado = ANULADA +
 //   reverso de inventario + devolución del dinero (Egreso). Con guard de ambiente.
 // - rechazar: el SRI/receptor rechazó la anulación → la factura sigue válida.
+// - retirar: elimina la solicitud del portal, sin afirmar que el SRI la rechazó.
 
-type Body = { accion: "solicitar" | "confirmar" | "rechazar" };
+type Body = { accion: "solicitar" | "confirmar" | "rechazar" | "retirar" };
 
 function tipoIdent(ident: string): string {
   const d = (ident ?? "").replace(/\D/g, "");
@@ -29,6 +30,14 @@ function tipoIdent(ident: string): string {
 }
 
 type LineasEnvoltorio = { detalles?: DetalleFactura[] };
+
+// GET: la misma comprobación que usa POST, para deshabilitar la acción en el detalle.
+export async function GET(_request: Request, { params }: { params: Promise<{ recordId: string }> }) {
+  const { response } = await requireFacturacionSession();
+  if (response) return response;
+  const { recordId } = await params;
+  return NextResponse.json({ success: true, data: await revisarAnulacionFactura(recordId) });
+}
 
 export async function POST(request: Request, { params }: { params: Promise<{ recordId: string }> }) {
   const { response, session } = await requireFacturacionSession();
@@ -40,6 +49,22 @@ export async function POST(request: Request, { params }: { params: Promise<{ rec
 
   const factura = await obtenerFactura(recordId);
   if (!factura) return NextResponse.json({ success: false, error: "Factura no encontrada" }, { status: 404 });
+
+  // Ambas acciones bloquean ANTES de cualquier escritura o reverso. No se
+  // confía en la revisión que la UI pudo hacer antes de autorizarse una NC.
+  if (body.accion === "solicitar" || body.accion === "confirmar") {
+    const revision = await revisarAnulacionFactura(recordId);
+    if (!revision.permitida) return NextResponse.json({ success: false, error: revision.motivo }, { status: revision.causa === "lectura" ? 503 : 409 });
+  }
+
+  if (body.accion === "retirar") {
+    try {
+      if (!await retirarSolicitudAnulacion(recordId)) return NextResponse.json({ success: false, error: "Solo se puede retirar una solicitud pendiente de una factura autorizada." }, { status: 409 });
+      return NextResponse.json({ success: true, data: { estado: "" } });
+    } catch {
+      return NextResponse.json({ success: false, error: "No se pudo retirar la solicitud. Vuelve a intentar." }, { status: 503 });
+    }
+  }
 
   // ── Solicitar ──────────────────────────────────────────────────────────────
   if (body.accion === "solicitar") {

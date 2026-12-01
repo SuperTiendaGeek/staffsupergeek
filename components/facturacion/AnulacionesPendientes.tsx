@@ -2,11 +2,13 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { ERROR_LECTURA_NOTAS_CREDITO, type RevisionAnulacion } from "@/lib/facturacion/anulaciones/notas-credito";
 
 type Solicitud = {
   recordId: string; numeroFactura: string; fechaEmision: string; clienteNombre: string;
   clienteIdentificacion: string; total: number; fechaSolicitud: string;
   fechaLimite: string; diasRestantes: number;
+  revisionAnulacion?: RevisionAnulacion;
 };
 
 function extraerAvisosRespuesta(respuesta: unknown): string[] {
@@ -27,15 +29,21 @@ export function AnulacionesPendientes() {
   function cargar() {
     setCargando(true);
     fetch("/api/facturacion/anulaciones").then((r) => r.json())
-      .then((j) => { if (j.success) setSolicitudes(j.data.solicitudes); })
+      .then((j) => {
+        if (!j.success) throw new Error(j.error ?? "No se pudieron leer las solicitudes.");
+        setSolicitudes(j.data.solicitudes);
+      })
+      .catch(() => { setSolicitudes([]); setMensaje("No se pudieron leer las solicitudes. Vuelve a cargar la página."); })
       .finally(() => setCargando(false));
   }
   useEffect(cargar, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function accionar(recordId: string, numero: string, tipo: "confirmar" | "rechazar") {
+  async function accionar(recordId: string, numero: string, tipo: "confirmar" | "rechazar" | "retirar") {
     const msg = tipo === "confirmar"
       ? `¿Confirmar que el SRI anuló la factura ${numero}?\n\nEsto marcará la factura como ANULADA, devolverá el stock al inventario y registrará la devolución del dinero (en producción). Hazlo solo después de confirmar la anulación en el portal del SRI.`
-      : `¿Marcar como RECHAZADA la solicitud de anulación de ${numero}? La factura sigue siendo válida.`;
+      : tipo === "retirar"
+        ? `¿Retirar la solicitud de anulación de ${numero}? Se quitará de pendientes. La factura y sus movimientos quedan como están; no se registra un rechazo del SRI.`
+        : `¿El SRI o el receptor rechazó la anulación de ${numero}? La factura sigue siendo válida. Para cancelar una solicitud del portal usa «Retirar solicitud».`;
     if (!confirm(msg)) return;
     setAccion(recordId);
     setMensaje(null);
@@ -50,7 +58,8 @@ export function AnulacionesPendientes() {
         setMensaje(avisos.length > 0 ? [`${tipo === "confirmar" ? "Anulación registrada" : "Solicitud actualizada"}.`, ...avisos].join("\n") : null);
         cargar();
       }
-    } finally { setAccion(null); }
+    } catch { setMensaje("No se pudo procesar la solicitud. Vuelve a intentar."); }
+    finally { setAccion(null); }
   }
 
   function plazoBadge(dias: number) {
@@ -86,9 +95,14 @@ export function AnulacionesPendientes() {
               <tbody>
                 {solicitudes.map((s) => {
                   const b = plazoBadge(s.diasRestantes);
+                  const bloqueada = s.revisionAnulacion?.permitida !== true;
+                  const aviso = s.revisionAnulacion?.motivo || ERROR_LECTURA_NOTAS_CREDITO;
                   return (
                     <tr key={s.recordId} className="border-b border-[#2A2B28] hover:bg-[#1F201C]">
-                      <td className="py-2 px-3 text-[#F5F5F5] font-mono text-xs">{s.numeroFactura}</td>
+                      <td className="py-2 px-3 text-[#F5F5F5] text-xs">
+                        <span className="font-mono">{s.numeroFactura}</span>
+                        {bloqueada ? <p role="alert" className="mt-1 min-w-64 max-w-md text-red-300">{aviso}</p> : null}
+                      </td>
                       <td className="py-2 px-3 text-[#A7A7A7]">{s.fechaEmision}</td>
                       <td className="py-2 px-3 text-[#F5F5F5]">{s.clienteNombre}</td>
                       <td className="py-2 px-3 text-right text-[#D7FF4F] font-semibold">${s.total.toFixed(2)}</td>
@@ -96,8 +110,9 @@ export function AnulacionesPendientes() {
                       <td className="py-2 px-3 text-[#F0C75E]">{s.fechaLimite}</td>
                       <td className="py-2 px-3 text-center"><span className={`inline-block rounded-full border px-2 py-0.5 text-[10px] font-bold ${b.cls}`}>{b.txt}</span></td>
                       <td className="py-2 px-3 text-right whitespace-nowrap">
-                        <button disabled={accion === s.recordId} onClick={() => accionar(s.recordId, s.numeroFactura, "confirmar")} className="text-emerald-400 hover:text-emerald-300 underline text-xs mr-3 disabled:opacity-40">Anulada</button>
-                        <button disabled={accion === s.recordId} onClick={() => accionar(s.recordId, s.numeroFactura, "rechazar")} className="text-[#A7A7A7] hover:text-red-300 underline text-xs disabled:opacity-40">Rechazada</button>
+                        <button disabled={!!accion || bloqueada} title={bloqueada ? aviso : "Confirmar que el SRI la anuló"} onClick={() => accionar(s.recordId, s.numeroFactura, "confirmar")} className="text-emerald-400 hover:text-emerald-300 underline text-xs mr-3 disabled:opacity-40">Confirmar</button>
+                        <button disabled={!!accion} onClick={() => accionar(s.recordId, s.numeroFactura, "rechazar")} className="text-[#A7A7A7] hover:text-red-300 underline text-xs mr-3 disabled:opacity-40">Rechazada</button>
+                        <button disabled={!!accion} onClick={() => accionar(s.recordId, s.numeroFactura, "retirar")} className="text-[#A7A7A7] hover:text-[#F5F5F5] underline text-xs disabled:opacity-40">Retirar solicitud</button>
                       </td>
                     </tr>
                   );
@@ -107,7 +122,7 @@ export function AnulacionesPendientes() {
           </div>
         )}
       <p className="mt-4 text-[10px] text-[#666]">
-        &quot;Anulada&quot; = el SRI confirmó la anulación (devuelve stock y dinero). &quot;Rechazada&quot; = el receptor o el SRI no la aceptó (la factura sigue válida). Si el día 7 cae en feriado, verifica el último día hábil real en el portal del SRI.
+        &quot;Confirmar&quot; = el SRI confirmó la anulación (devuelve stock y dinero). &quot;Rechazada&quot; = el receptor o el SRI no la aceptó. &quot;Retirar solicitud&quot; = quitarla de pendientes sin cambiar la factura ni sus movimientos. Si el día 7 cae en feriado, verifica el último día hábil real en el portal del SRI.
       </p>
     </div>
   );
