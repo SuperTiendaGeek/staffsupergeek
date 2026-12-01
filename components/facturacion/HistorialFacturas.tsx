@@ -1,5 +1,7 @@
 "use client";
 
+import { SolicitarAnulacion } from "./SolicitarAnulacion";
+
 import { useCallback, useEffect, useRef, useState, Fragment } from "react";
 import Link from "next/link";
 import { CorregirFacturaModal } from "@/components/facturacion/CorregirFacturaModal";
@@ -576,13 +578,12 @@ function DetallePanel({
                 en el portal SRI. El servidor bloquea consumidor final y fuera
                 de plazo. */}
             {factura.estado === "AUTORIZADO" && (
-              <button
-                disabled={!!accion}
-                onClick={() => doAccion(`/api/facturacion/anulaciones/${factura.recordId}`, "Solicitar anulación", { accion: "solicitar" })}
-                className="rounded-full border border-[#3A3A36] px-3 py-1.5 text-xs text-[#A7A7A7] hover:border-red-500/60 hover:text-red-300 disabled:opacity-40"
-              >
-                {accion === "Solicitar anulación" ? "Registrando…" : "⊘ Solicitar anulación"}
-              </button>
+              <SolicitarAnulacion
+                recordId={factura.recordId}
+                ocupado={!!accion}
+                solicitando={accion === "Solicitar anulación"}
+                onSolicitar={() => doAccion(`/api/facturacion/anulaciones/${factura.recordId}`, "Solicitar anulación", { accion: "solicitar" })}
+              />
             )}
 
             {/* Corregir y reenviar — solo en facturas rechazadas y del mismo
