@@ -16,7 +16,7 @@ import "server-only";
 
 import { NextResponse } from "next/server";
 import { configPasarela } from "./config";
-import { CABECERA_AVISO_DEUNA, leerAviso, verificarCabecera } from "./deuna-reglas";
+import { CABECERA_AVISO_DEUNA, ReintentarLuego, leerAviso, verificarCabecera } from "./deuna-reglas";
 import { procesarAvisoDeUna } from "./servidor";
 import type { Ambiente } from "./reglas";
 
@@ -52,10 +52,14 @@ export async function manejarAvisoDeUna(req: Request, ambiente: Ambiente): Promi
   if (!aviso) return NextResponse.json({ ok: true, resultado: "ignorado" });
 
   try {
+    // "procesado" SOLO si el pago quedó registrado (o en revisión): ver aviso-flujo.ts.
     const resultado = await procesarAvisoDeUna(aviso, ambiente);
     return NextResponse.json({ ok: true, resultado });
   } catch (e) {
+    // Falla temporal (429 de DeUna, pago aún pendiente, abono a medias…): 503
+    // para que DeUna reintente; la revisión automática también lo recoge.
+    const espera = e instanceof ReintentarLuego ? e.segundos : 30;
     console.error(`${etiqueta} se pide reintento:`, e instanceof Error ? e.message : "error");
-    return NextResponse.json({ ok: false }, { status: 503 });
+    return NextResponse.json({ ok: false }, { status: 503, headers: { "Retry-After": String(espera) } });
   }
 }

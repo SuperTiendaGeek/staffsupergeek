@@ -51,10 +51,11 @@ import { ambienteDeUnaPara, configPasarela, pasarelaDisponible, puedeConsultar, 
 import { confirmarEnPayPhone, parametrosCajita, type ParametrosCajita } from "./payphone";
 import { consultarPagoDeUna, solicitarCobroDeUna } from "./deuna";
 import { claveReserva, registrarUnaVez } from "./una-vez";
+import { flujoAviso, type ResultadoAviso } from "./aviso-flujo";
 import { ordenarParaConciliar, porConciliar } from "./conciliacion-reglas";
 import { almacenBlob, huellaNumero } from "./una-vez-blob";
 import {
-  MINUTOS_GRACIA_DEUNA, MINUTOS_VIGENCIA_DEUNA, evaluarInfo, problemasDeUna, nombrePropio, type AvisoDeUna, type InfoDeUna,
+  MINUTOS_GRACIA_DEUNA, MINUTOS_VIGENCIA_DEUNA, ReintentarLuego, evaluarInfo, problemasDeUna, nombrePropio, type AvisoDeUna, type InfoDeUna,
 } from "./deuna-reglas";
 import {
   actualizarIntento, crearIntento, intentoPorCodigo, intentosDeLaOrden, intentosDelPedido, intentosPorConciliar, intentosPorTransaccion, type IntentoRegistro,
@@ -313,13 +314,22 @@ async function reanudar(d: Destino): Promise<void> {
 
 const TERMINADOS = new Set(["Aplicado", "En revisión", "Rechazado", "Por asignar", "No corresponde"]);
 
-async function procesarIntento(d: Destino, codigo: string, idPayPhone: string): Promise<void> {
+/**
+ * opciones (corrección 1-dic, DeUna):
+ *   infoDeUna — respuesta de /payment/info YA obtenida (el aviso): se reutiliza
+ *               y no se vuelve a consultar (evita el 429 de la doble consulta);
+ *   estricto  — si DeUna no responde, se LANZA el error (el aviso responde 503
+ *               y DeUna reintenta) en vez de callarlo.
+ */
+type OpcionesProceso = { infoDeUna?: InfoDeUna; estricto?: boolean };
+
+async function procesarIntento(d: Destino, codigo: string, idPayPhone: string, opciones: OpcionesProceso = {}): Promise<void> {
   await withLock(llave(d), async () => {
     let intento = await intentoPorCodigo(codigo);
     if (!intento) return;
     if (TERMINADOS.has(intento.estado)) return;
     if (intento.estado === "Aprobado") return aplicarConAviso(intento);
-    if (intento.pasarela === "DeUna") return procesarDeUna(intento);
+    if (intento.pasarela === "DeUna") return procesarDeUna(intento, opciones);
 
     if (intento.idTransaccion && idPayPhone && intento.idTransaccion !== idPayPhone) {
       await marcarRevision(intento, `PayPhone devolvió otro ID (${idPayPhone}); ya teníamos ${intento.idTransaccion}.`);
@@ -369,15 +379,23 @@ async function procesarIntento(d: Destino, codigo: string, idPayPhone: string): 
 }
 
 /** DeUna: preguntar cómo quedó el cobro (sin candado propio: lo llama procesarIntento). */
-async function procesarDeUna(intento: IntentoRegistro): Promise<void> {
+async function procesarDeUna(intento: IntentoRegistro, opciones: OpcionesProceso = {}): Promise<void> {
   const config = configDeUnaDe(intento);
-  if (!puedeConsultar(config) || !intento.idTransaccion) return;
+  if (!intento.idTransaccion) return;
   let info: InfoDeUna;
-  try {
-    info = await consultarPagoDeUna(config, intento.idTransaccion, "transaccion");
-  } catch (e) {
-    console.error("[pagos en línea] DeUna sin respuesta:", intento.codigo, e instanceof Error ? e.message : "error");
-    return; // se reintenta en la próxima consulta o con el aviso de DeUna
+  if (opciones.infoDeUna) {
+    // Respuesta del aviso, consultada a DeUna (mismo ambiente) por este mismo
+    // ID: se reutiliza. evaluarInfo la valida igual que siempre.
+    info = opciones.infoDeUna;
+  } else {
+    if (!puedeConsultar(config)) return;
+    try {
+      info = await consultarPagoDeUna(config, intento.idTransaccion, "transaccion");
+    } catch (e) {
+      console.error("[pagos en línea] DeUna sin respuesta:", intento.codigo, e instanceof Error ? e.message : "error");
+      if (opciones.estricto) throw e;
+      return; // la página vuelve a preguntar, y la revisión automática lo recoge
+    }
   }
   const ev = evaluarInfo(intento, info, config.cajas);
   if (ev.tipo === "pendiente" || ev.tipo === "no_encontrado") {
@@ -622,35 +640,35 @@ export async function conciliarPagos(segundos = 50): Promise<ResultadoConciliaci
 
 // ─── 4. El aviso de DeUna (webhook) ─────────────────────────────────────────
 
-export type ResultadoAviso = "procesado" | "por_asignar" | "ya_registrado" | "ignorado";
+export type { ResultadoAviso };
 
 /**
- * DeUna avisa que hubo un pago. Nunca se cree el aviso: se pregunta a DeUna.
- * Lanza si DeUna no responde o el pago aún figura pendiente (DeUna reintenta
- * 3 veces cada 30 s; si no, la consulta del cliente o la bandeja lo recogen).
+ * DeUna avisa que hubo un pago. Nunca se cree el aviso: se pregunta a DeUna
+ * UNA vez y esa respuesta verificada se usa para aplicar (./aviso-flujo.ts).
+ * Lanza (→ 503, DeUna reintenta) si DeUna no responde, el pago aún figura
+ * pendiente o el abono no quedó registrado. "procesado" solo si quedó.
  */
 export async function procesarAvisoDeUna(aviso: AvisoDeUna, ambiente: "Producción" | "Prueba"): Promise<ResultadoAviso> {
   // D2: cada receptor (producción /api/webhooks/deuna, QA /api/webhooks/deuna-qa)
   // consulta SOLO a su ambiente, con sus credenciales.
   const config = configPasarela("DeUna", ambiente);
   if (!puedeConsultar(config)) throw new Error("DeUna sin credenciales para consultar.");
-  const info = await consultarPagoDeUna(config, aviso.idTransaccion, "transaccion");
-  if (info.status === "PENDING") throw new Error("DeUna aún figura pendiente.");
-  if (info.status !== "APPROVED") return "ignorado";
-
-  // ¿Es un cobro nuestro? Por la referencia PL-… o por el ID que guardamos al pedirlo.
-  const ref = info.internalTransactionReference || aviso.referencia;
-  let intento = CODIGO_PAGO_REGEX.test(ref) ? await intentoPorCodigo(ref) : null;
-  if (!intento) intento = (await intentosPorTransaccion(info.transactionId || aviso.idTransaccion))[0] ?? null;
-  if (intento && intento.pasarela === "DeUna") {
-    // Un aviso de un ambiente nunca toca un cobro del otro.
-    if (intento.ambiente !== config.ambiente) return "ignorado";
-    const d = destinoDe(intento);
-    if (!d) return "ya_registrado"; // ya está en la bandeja
-    await procesarIntento(d, intento.codigo, "");
-    return "procesado";
-  }
-  return registrarSinReferencia(info, config);
+  return flujoAviso(aviso, {
+    ambiente: config.ambiente,
+    consultar: (id) => consultarPagoDeUna(config, id, "transaccion"),
+    async buscarIntento(ref, id) {
+      const i = (ref ? await intentoPorCodigo(ref) : null) ?? (await intentosPorTransaccion(id))[0] ?? null;
+      return i ? { codigo: i.codigo, pasarela: i.pasarela, ambiente: i.ambiente, conDestino: !!destinoDe(i) } : null;
+    },
+    async aplicarConInfo(codigo, info) {
+      const i = await intentoPorCodigo(codigo);
+      const d = i ? destinoDe(i) : null;
+      if (!i || !d) throw new ReintentarLuego(`No se encontró la cuenta de ${codigo}.`);
+      await procesarIntento(d, codigo, "", { infoDeUna: info, estricto: true });
+      return (await intentoPorCodigo(codigo))?.estado ?? "Abierto";
+    },
+    registrarSinReferencia: (info) => registrarSinReferencia(info, config),
+  });
 }
 
 /**

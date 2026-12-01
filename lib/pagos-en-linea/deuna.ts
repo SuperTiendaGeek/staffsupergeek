@@ -7,9 +7,22 @@ import "server-only";
 //     monto completo: se hacen a mano en la app de DeUna).
 
 import type { ConfigPasarela } from "./config";
-import { cuerpoSolicitud, leerInfo, leerRespuestaSolicitud, type CobroDeUna, type InfoDeUna } from "./deuna-reglas";
+import {
+  ReintentarLuego, cuerpoSolicitud, leerInfo, leerRespuestaSolicitud, segundosEspera, type CobroDeUna, type InfoDeUna,
+} from "./deuna-reglas";
+
+// Corrección 1-dic: si DeUna responde 429, NADIE vuelve a llamarla (en esta
+// instancia) hasta que pase la espera que pidió (Retry-After, 5 s a 5 min).
+// Así la página que consulta cada 5 s, el aviso y la revisión automática no
+// insisten. Cada ambiente (QA / producción) tiene su propia espera.
+const esperaHasta = new Map<string, number>();
 
 async function llamar(c: ConfigPasarela, ruta: "request" | "info", cuerpo: unknown): Promise<{ status: number; datos: unknown }> {
+  const hasta = esperaHasta.get(c.base) ?? 0;
+  if (Date.now() < hasta) {
+    const s = Math.ceil((hasta - Date.now()) / 1000);
+    throw new ReintentarLuego(`DeUna pidió esperar (429): faltan ${s} s.`, s);
+  }
   const controlador = new AbortController();
   const corte = setTimeout(() => controlador.abort(), 15_000);
   try {
@@ -22,6 +35,11 @@ async function llamar(c: ConfigPasarela, ruta: "request" | "info", cuerpo: unkno
       cache: "no-store",
       signal: controlador.signal,
     });
+    if (res.status === 429) {
+      const s = segundosEspera(res.headers.get("retry-after"));
+      esperaHasta.set(c.base, Date.now() + s * 1000);
+      throw new ReintentarLuego(`DeUna respondió HTTP 429: se espera ${s} s antes de volver a consultar.`, s);
+    }
     return { status: res.status, datos: await res.json().catch(() => null) };
   } finally {
     clearTimeout(corte);
