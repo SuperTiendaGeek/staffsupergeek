@@ -220,3 +220,40 @@ export function verificarCabecera(configurada: string, recibida: string | null):
   const b = createHash("sha256").update(recibida.trim()).digest();
   return timingSafeEqual(a, b) ? "ok" : "rechazado";
 }
+
+// ─── Límite de consultas (HTTP 429) — corrección del 1-dic-2026 ─────────────
+//
+// En la primera prueba real de QA, DeUna respondió 429 ("demasiadas
+// consultas") porque el aviso consultaba el pago DOS veces seguidas. Reglas:
+//   · se respeta Retry-After (segundos o fecha HTTP); sin él, 30 s;
+//   · nunca menos de 5 s ni más de 5 min;
+//   · mientras dure la espera NO se vuelve a llamar a DeUna (ni la página, ni
+//     el aviso, ni la revisión automática): se responde "reintentar luego".
+
+export const SEGUNDOS_ESPERA_429 = 30;
+const MIN_ESPERA = 5;
+const MAX_ESPERA = 300;
+
+/** Segundos a esperar según la cabecera Retry-After de DeUna. */
+export function segundosEspera(retryAfter: string | null | undefined, ahora: Date = new Date()): number {
+  const v = (retryAfter ?? "").trim();
+  let s = SEGUNDOS_ESPERA_429;
+  if (/^\d+$/.test(v)) s = Number(v);
+  else if (v) {
+    const t = Date.parse(v);
+    if (Number.isFinite(t)) s = Math.ceil((t - ahora.getTime()) / 1000);
+  }
+  return Math.min(MAX_ESPERA, Math.max(MIN_ESPERA, s));
+}
+
+/**
+ * Falla temporal: el pago NO se registró todavía y hay que intentarlo más
+ * tarde (DeUna ocupada, pago aún pendiente, otro proceso registrándolo…).
+ * El receptor del aviso responde 503 para que DeUna reintente.
+ */
+export class ReintentarLuego extends Error {
+  constructor(mensaje: string, readonly segundos: number = SEGUNDOS_ESPERA_429) {
+    super(mensaje);
+    this.name = "ReintentarLuego";
+  }
+}
