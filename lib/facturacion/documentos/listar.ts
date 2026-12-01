@@ -1,170 +1,191 @@
 import "server-only";
 
 // Combinador de los cuatro listados en un solo DocumentoResumen[] para la
-// pantalla única. NO modifica ninguna de las funciones de listado originales
-// (facturas está en producción) — solo las invoca y proyecta el resultado.
+// pantalla única. Solo invoca los listados de cada módulo y proyecta el
+// resultado.
 //
 // Dos modos:
-//   · Navegar (sin q): trae el grupo pedido (ventas = facturas + recibos,
-//     proformas, o notas de crédito) con su paginación normal del servidor.
-//   · Buscar (con q): el buscador es UNIVERSAL y trasciende los chips. Trae los
-//     registros recientes de las cuatro fuentes en paralelo y filtra en memoria
-//     por nombre, cédula/RUC, correo o número — un comportamiento idéntico en
-//     todos los campos. Límite actual: busca dentro de los registros recientes
-//     (PAGE_BUSQUEDA por fuente); suficiente para el volumen actual y ampliable
-//     subiendo el tamaño de página o paginando si hiciera falta.
+//   · Navegar (sin q): el grupo pedido (ventas = facturas + recibos,
+//     proformas o notas de crédito) de UN mes completo, todas sus páginas.
+//   · Buscar (con q): universal, trasciende los chips. La búsqueda la hace
+//     Airtable con una fórmula sobre TODOS los registros (nombre, cédula/RUC,
+//     correo o número). Antes se traían los 100 más recientes de cada tipo y
+//     se filtraba en memoria: la factura 001-002-000000678 "no existía".
+//     Ver busqueda.ts.
 
 import { listarFacturas }      from "@/lib/facturacion/airtable/facturas";
 import { listarRecibos }       from "@/lib/facturacion/recibos/airtable";
 import { listarProformas }     from "@/lib/facturacion/proformas/airtable";
 import { listarNotasCredito }  from "@/lib/facturacion/notaCredito/airtable";
+import { cuentaEnTotal, mesActualEcuador, mesValido, normalizarBusqueda } from "./busqueda";
 import type { DocumentoResumen, ListadoDocumentos, OpcionesListado } from "./tipos";
 
-const PAGE_NAV      = 50;   // registros por fuente al navegar un grupo
-const PAGE_BUSQUEDA = 100;  // registros por fuente al buscar (filtro en memoria)
+const PAGE        = 100;  // máximo de Airtable por página
+const MAX_PAGINAS = 10;   // tope de seguridad al traer un mes completo (1.000 por tipo)
 
-// ─── Proyecciones a DocumentoResumen ─────────────────────────────────────────
+type Filtro = { texto?: string; mes?: string };
+type Pagina = { docs: DocumentoResumen[]; offset?: string };
+type Fuente = (f: Filtro, offset?: string) => Promise<Pagina>;
 
-async function mapFacturas(pageSize: number, incluirPruebas: boolean): Promise<DocumentoResumen[]> {
-  const { facturas } = await listarFacturas({
-    pageSize,
+// ─── Fuentes (proyección a DocumentoResumen) ─────────────────────────────────
+
+const facturas = (incluirPruebas: boolean): Fuente => async (f, offset) => {
+  const r = await listarFacturas({
+    pageSize: PAGE, offset, ...f,
     ...(incluirPruebas ? {} : { ambiente: "PRODUCCIÓN" }),
   });
-  return facturas
-    .filter((f) => !(f.estado === "BORRADOR" && f.borradorConsumido))
-    .map((f): DocumentoResumen => ({
-    tipo: "factura",
-    recordId: f.recordId,
-    numero: f.numeroFactura,
-    fecha: f.fechaEmision,
-    clienteNombre: f.clienteNombre,
-    clienteIdentificacion: f.clienteIdentificacion,
-    clienteCorreo: f.clienteCorreo,
-    total: f.total,
-    estado: f.estado,
-    ambiente: f.ambiente,
-    claveAcceso: f.claveAcceso,
-    tieneXml: f.tieneXml,
-    tieneRide: f.tieneRide,
-    tienePdf: f.tieneRide,      // el RIDE es el PDF de la factura
-    numeroDocModificado: "",
-  }));
+  return {
+    offset: r.offset,
+    docs: r.facturas
+      .filter((x) => !(x.estado === "BORRADOR" && x.borradorConsumido))
+      .map((x): DocumentoResumen => ({
+        tipo: "factura",
+        recordId: x.recordId,
+        numero: x.numeroFactura,
+        fecha: x.fechaEmision,
+        clienteNombre: x.clienteNombre,
+        clienteIdentificacion: x.clienteIdentificacion,
+        clienteCorreo: x.clienteCorreo,
+        total: x.total,
+        estado: x.estado,
+        ambiente: x.ambiente,
+        claveAcceso: x.claveAcceso,
+        tieneXml: x.tieneXml,
+        tieneRide: x.tieneRide,
+        tienePdf: x.tieneRide,      // el RIDE es el PDF de la factura
+        numeroDocModificado: "",
+      })),
+  };
+};
+
+const recibos: Fuente = async (f, offset) => {
+  const r = await listarRecibos({ pageSize: PAGE, offset, ...f });
+  return {
+    offset: r.offset,
+    docs: r.recibos.map((x): DocumentoResumen => ({
+      tipo: "recibo",
+      recordId: x.recordId,
+      numero: x.numero,
+      fecha: x.fecha,
+      clienteNombre: x.clienteNombre,
+      clienteIdentificacion: x.clienteIdentificacion,
+      clienteCorreo: "",
+      total: x.total,
+      estado: x.estado,
+      ambiente: "",
+      claveAcceso: "",
+      tieneXml: false,
+      tieneRide: false,
+      tienePdf: x.tienePdf,
+      numeroDocModificado: "",
+    })),
+  };
+};
+
+const proformas: Fuente = async (f, offset) => {
+  const r = await listarProformas({ pageSize: PAGE, offset, ...f });
+  return {
+    offset: r.offset,
+    docs: r.proformas.map((x): DocumentoResumen => ({
+      tipo: "proforma",
+      recordId: x.recordId,
+      numero: x.numero,
+      fecha: x.fecha,
+      clienteNombre: x.clienteNombre,
+      clienteIdentificacion: x.clienteIdentificacion,
+      clienteCorreo: "",
+      total: x.total,
+      estado: x.estado,
+      ambiente: "",
+      claveAcceso: "",
+      tieneXml: false,
+      tieneRide: false,
+      tienePdf: x.tienePdf,
+      numeroDocModificado: "",
+    })),
+  };
+};
+
+// listarNotasCredito no filtra por ambiente: se filtra aquí, en memoria.
+const notasCredito = (incluirPruebas: boolean): Fuente => async (f, offset) => {
+  const r = await listarNotasCredito({ pageSize: PAGE, offset, ...f });
+  return {
+    offset: r.offset,
+    docs: r.notas
+      .filter((n) => incluirPruebas || n.ambiente === "PRODUCCIÓN")
+      .map((n): DocumentoResumen => ({
+        tipo: "notaCredito",
+        recordId: n.recordId,
+        numero: n.numeroNotaCredito,
+        fecha: n.fechaEmision,
+        clienteNombre: n.clienteNombre,
+        clienteIdentificacion: n.clienteIdentificacion,
+        clienteCorreo: n.clienteCorreo,
+        total: n.total,
+        estado: n.estado,
+        ambiente: n.ambiente,
+        claveAcceso: n.claveAcceso,
+        tieneXml: n.tieneXml,
+        tieneRide: n.tieneRide,
+        tienePdf: n.tieneRide,
+        numeroDocModificado: n.numeroFacturaModificada,
+      })),
+  };
+};
+
+/** Todas las páginas de un filtro (un mes cabe de sobra en el tope). */
+async function todas(fuente: Fuente, f: Filtro): Promise<DocumentoResumen[]> {
+  const out: DocumentoResumen[] = [];
+  let offset: string | undefined;
+  for (let i = 0; i < MAX_PAGINAS; i++) {
+    const p = await fuente(f, offset);
+    out.push(...p.docs);
+    if (!p.offset) break;
+    offset = p.offset;
+  }
+  return out;
 }
 
-async function mapRecibos(pageSize: number): Promise<DocumentoResumen[]> {
-  const { recibos } = await listarRecibos({ pageSize });
-  return recibos.map((r): DocumentoResumen => ({
-    tipo: "recibo",
-    recordId: r.recordId,
-    numero: r.numero,
-    fecha: r.fecha,
-    clienteNombre: r.clienteNombre,
-    clienteIdentificacion: r.clienteIdentificacion,
-    clienteCorreo: "",
-    total: r.total,
-    estado: r.estado,
-    ambiente: "",
-    claveAcceso: "",
-    tieneXml: false,
-    tieneRide: false,
-    tienePdf: r.tienePdf,
-    numeroDocModificado: "",
-  }));
-}
+// ─── Orden ───────────────────────────────────────────────────────────────────
 
-async function mapProformas(pageSize: number): Promise<DocumentoResumen[]> {
-  const { proformas } = await listarProformas({ pageSize });
-  return proformas.map((p): DocumentoResumen => ({
-    tipo: "proforma",
-    recordId: p.recordId,
-    numero: p.numero,
-    fecha: p.fecha,
-    clienteNombre: p.clienteNombre,
-    clienteIdentificacion: p.clienteIdentificacion,
-    clienteCorreo: "",
-    total: p.total,
-    estado: p.estado,
-    ambiente: "",
-    claveAcceso: "",
-    tieneXml: false,
-    tieneRide: false,
-    tienePdf: p.tienePdf,
-    numeroDocModificado: "",
-  }));
-}
-
-// listarNotasCredito no acepta filtro de ambiente (a propósito: no se le
-// cambió la firma por esto — ver PASO 3 del pedido). Se filtra aquí, en
-// memoria, sobre el campo ya proyectado.
-async function mapNotasCredito(pageSize: number, incluirPruebas: boolean): Promise<DocumentoResumen[]> {
-  const { notas } = await listarNotasCredito({ pageSize });
-  const filtradas = incluirPruebas ? notas : notas.filter((n) => n.ambiente === "PRODUCCIÓN");
-  return filtradas.map((n): DocumentoResumen => ({
-    tipo: "notaCredito",
-    recordId: n.recordId,
-    numero: n.numeroNotaCredito,
-    fecha: n.fechaEmision,
-    clienteNombre: n.clienteNombre,
-    clienteIdentificacion: n.clienteIdentificacion,
-    clienteCorreo: n.clienteCorreo,
-    total: n.total,
-    estado: n.estado,
-    ambiente: n.ambiente,
-    claveAcceso: n.claveAcceso,
-    tieneXml: n.tieneXml,
-    tieneRide: n.tieneRide,
-    tienePdf: n.tieneRide,
-    numeroDocModificado: n.numeroFacturaModificada,
-  }));
-}
-
-// ─── Orden y filtro ──────────────────────────────────────────────────────────
-
-// doc.fecha también guarda solo el día: varios documentos del mismo día
-// quedan empatados en ese criterio. Se desempata por doc.numero descendente
-// como texto — NUNCA parseando a número, porque los cuatro tipos conviven en
-// el mismo array con formatos de número distintos ("001-002-000000678" vs
-// "REC-000001") y una comparación numérica no tiene sentido entre ellos.
-// Dentro de un mismo tipo, la comparación de texto sí ordena correctamente
-// porque el secuencial va con ceros a la izquierda de ancho fijo.
+// doc.fecha guarda solo el día: los del mismo día se desempatan por número
+// descendente como TEXTO (los cuatro tipos tienen formatos distintos; dentro
+// de un tipo el secuencial va con ceros a la izquierda y ordena bien).
 const porFechaDesc = (a: DocumentoResumen, b: DocumentoResumen) => {
   if (a.fecha !== b.fecha) return a.fecha < b.fecha ? 1 : -1;
   return a.numero < b.numero ? 1 : a.numero > b.numero ? -1 : 0;
 };
 
-function coincide(doc: DocumentoResumen, q: string): boolean {
-  const campos = [doc.clienteNombre, doc.clienteIdentificacion, doc.clienteCorreo, doc.numero];
-  return campos.some((c) => c.toLowerCase().includes(q));
-}
-
 // ─── API pública ─────────────────────────────────────────────────────────────
 
 export async function listarDocumentos(opts: OpcionesListado): Promise<ListadoDocumentos> {
-  const q = opts.q?.trim().toLowerCase() ?? "";
-  // Defecto: false → solo PRODUCCIÓN. Proformas y recibos no tienen campo
-  // Ambiente y nunca se filtran por esto (ver mapProformas/mapRecibos).
+  const q = normalizarBusqueda(opts.q);
+  // Defecto: false → solo PRODUCCIÓN. Proformas y recibos no tienen Ambiente.
   const incluirPruebas = opts.incluirPruebas === true;
 
-  let documentos: DocumentoResumen[];
-
   if (q) {
-    // Búsqueda universal: las cuatro fuentes, filtro en memoria, ignora el grupo.
-    const [fac, rec, pro, nc] = await Promise.all([
-      mapFacturas(PAGE_BUSQUEDA, incluirPruebas),
-      mapRecibos(PAGE_BUSQUEDA),
-      mapProformas(PAGE_BUSQUEDA),
-      mapNotasCredito(PAGE_BUSQUEDA, incluirPruebas),
+    // Una página por tipo: con el filtro en Airtable las coincidencias son
+    // pocas; si un tipo tiene más de 100, se avisa para afinar la búsqueda.
+    const paginas = await Promise.all([
+      facturas(incluirPruebas)({ texto: q }),
+      recibos({ texto: q }),
+      proformas({ texto: q }),
+      notasCredito(incluirPruebas)({ texto: q }),
     ]);
-    documentos = [...fac, ...rec, ...pro, ...nc].filter((d) => coincide(d, q)).sort(porFechaDesc);
-  } else if (opts.grupo === "ventas") {
-    const [fac, rec] = await Promise.all([mapFacturas(PAGE_NAV, incluirPruebas), mapRecibos(PAGE_NAV)]);
-    documentos = [...fac, ...rec].sort(porFechaDesc);
-  } else if (opts.grupo === "proformas") {
-    documentos = (await mapProformas(PAGE_BUSQUEDA)).sort(porFechaDesc);
-  } else {
-    documentos = (await mapNotasCredito(PAGE_BUSQUEDA, incluirPruebas)).sort(porFechaDesc);
+    const documentos = paginas.flatMap((p) => p.docs).sort(porFechaDesc);
+    return { documentos, suma: sumar(documentos), mes: "", hayMas: paginas.some((p) => !!p.offset) };
   }
 
-  const suma = documentos.reduce((s, d) => s + d.total, 0);
-  return { documentos, suma };
+  const mes = mesValido(opts.mes) ?? mesActualEcuador();
+  const fuentes: Fuente[] =
+    opts.grupo === "ventas"    ? [facturas(incluirPruebas), recibos] :
+    opts.grupo === "proformas" ? [proformas] :
+                                 [notasCredito(incluirPruebas)];
+  const listas = await Promise.all(fuentes.map((f) => todas(f, { mes })));
+  const documentos = listas.flat().sort(porFechaDesc);
+  return { documentos, suma: sumar(documentos), mes, hayMas: false };
+}
+
+function sumar(docs: DocumentoResumen[]): number {
+  return Math.round(docs.filter(cuentaEnTotal).reduce((s, d) => s + d.total, 0) * 100) / 100;
 }
