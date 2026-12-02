@@ -525,6 +525,50 @@ export async function generarSaldoPorReserva(input: {
   return { estado: "creado", codigo: saldo.codigo, monto };
 }
 
+// ─── Fase 3b DeUna (dueño, 2-dic-2026): un pago recibido → saldo a favor ─────
+
+/**
+ * Un pago DeUna «Por asignar» (p. ej. de una factura anulada) pasa al saldo
+ * a favor del cliente para devolvérselo completo con «Devolver». El dinero sí
+ * entró a DeUna: Ingreso real en la cuenta DeUna (por acreditar) + Generado.
+ * Ej.: Juan Pérez pagó $100, se anuló su factura y pide su dinero →
+ * Generado $100 → «Devolver» $100 desde su ficha (la comisión la asume SUPER GEEK).
+ */
+export async function generarSaldoPorPagoDeUna(input: {
+  clienteId: string; monto: number; numero: string; pago: string; registradoPor: string;
+}): Promise<{ codigo: string; cliente: string }> {
+  const monto = r2(input.monto);
+  const cliente = await fetchRecordById("Clientes", input.clienteId).catch(() => null);
+  const nombre = typeof cliente?.fields["Nombre"] === "string" ? (cliente.fields["Nombre"] as string) : "";
+  const fecha = new Date().toISOString();
+  const saldo = await crearMovimientoSaldo({
+    descripcion: descripcionMovimiento({ tipo: "Generado", monto, cliente: nombre, referencia: input.pago }),
+    clienteId: input.clienteId, tipo: "Generado", monto, fecha, vence: venceDe(fecha),
+    motivo: `Pago DeUna ${input.pago} (transf. ${input.numero}) pasado a saldo a favor.`,
+    registradoPor: input.registradoPor,
+  });
+  try {
+    const { resolverMapeoMetodoPago } = await import("@/lib/finanzas/puentes/abonos");
+    const { fetchCuentaPorNombre } = await import("@/lib/finanzas/cuentas");
+    const mapeo = resolverMapeoMetodoPago("DeUna");
+    const cuenta = mapeo ? await fetchCuentaPorNombre(mapeo.cuentaDestinoNombre) : null;
+    const mov = await crearMovimiento(
+      {
+        tipo: "Ingreso", origen: "Abonos", categoria: CATEGORIA_SALDO, monto,
+        cuentaDestinoId: cuenta?.id ?? null, estado: mapeo?.estado ?? "Pendiente", estadoDistribucion: "No aplica",
+        metodo: mapeo?.metodo, transaccionId: input.numero, fecha,
+        observacion: `Saldo a favor de ${nombre || "cliente"}: pago DeUna ${input.pago} (transf. ${input.numero}).`,
+        registradoPor: input.registradoPor, clienteId: input.clienteId,
+      },
+      { permitirCuentaFaltante: cuenta === null },
+    );
+    await enlazarMovimientoFinanciero(saldo.id, mov.id);
+  } catch (e) {
+    console.error("[saldo-favor] Pago DeUna: no se pudo registrar en Finanzas", input.pago, e);
+  }
+  return { codigo: saldo.codigo, cliente: nombre };
+}
+
 // ─── 13B-2: factura y recibo de mostrador ────────────────────────────────────
 
 const TABLA_NC = "Notas de Crédito Electrónicas";

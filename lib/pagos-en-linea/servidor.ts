@@ -854,6 +854,33 @@ export async function registrarAbonoDeUna(input: {
   return { ok: true, abonoId, codigo: tomado?.codigo ?? null };
 }
 
+/**
+ * Fase 3b (dueño, 2-dic-2026), solo Administradores: un pago DeUna «Por
+ * asignar» pasa al saldo a favor de un cliente (por su cédula; vacía = la del
+ * pagador). Toma el pago con la misma reserva que los documentos: nunca dos veces.
+ */
+export async function pasarPagoASaldoAFavor(input: { codigo: string; cedula: string; usuario: string; rol: string | undefined }): Promise<ResultadoAsignar & { cliente?: string; saldo?: string }> {
+  const i = await intentoPorCodigo(input.codigo);
+  if (!i) return { ok: false, status: 404, error: "Ese pago no existe." };
+  if (i.estado !== "Por asignar") return { ok: false, status: 409, error: "Ese pago ya no está por asignar." };
+  if (i.pasarela !== "DeUna" || i.ambiente === "Prueba") return { ok: false, status: 409, error: "Solo un pago DeUna real pasa a saldo a favor." };
+  const cedula = (input.cedula.trim() || i.identificacion).replace(/\s+/g, "");
+  const { clientePorIdentificacion, generarSaldoPorPagoDeUna } = await import("@/lib/saldo-favor/servidor");
+  const clienteId = cedula ? await clientePorIdentificacion(cedula) : null;
+  if (!clienteId) return { ok: false, status: 404, error: `No hay un cliente con la cédula ${cedula || "(vacía)"}: créalo primero en Clientes.` };
+  const { tomarPagosDeUna } = await import("./deuna-documento");
+  const toma = await tomarPagosDeUna({
+    rol: input.rol, usuario: input.usuario, produccion: true,
+    cobros: [{ metodoPago: "DeUna", total: i.monto, referencia: i.autorizacion }],
+  });
+  if (!toma.ok) return { ok: false, status: toma.status, error: toma.error };
+  let r: { codigo: string; cliente: string };
+  try { r = await generarSaldoPorPagoDeUna({ clienteId, monto: i.monto, numero: i.autorizacion, pago: i.codigo, registradoPor: input.usuario }); }
+  catch (e) { await toma.liberar(); throw e; }
+  await toma.confirmar(`Saldo a favor ${r.codigo}${r.cliente ? ` · ${r.cliente}` : ""}`);
+  return { ok: true, codigo: i.codigo, cliente: r.cliente, saldo: r.codigo };
+}
+
 /** "No corresponde" (solo Administradores): el pago sale de la bandeja con su motivo. */
 export async function descartarPagoRecibido(input: { codigo: string; motivo: string; usuario: string }): Promise<ResultadoAsignar> {
   const motivo = input.motivo.replace(/\s+/g, " ").trim().slice(0, 300);
