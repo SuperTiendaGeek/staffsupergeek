@@ -200,6 +200,8 @@ export type CambiosIntento = Partial<{
   asignadoPor: string;
   asignadoEn: string;
   documento: string;
+  /** Fase 3b: el documento se anuló → se borra el campo «Documento». */
+  limpiarDocumento: boolean;
 }>;
 
 export async function actualizarIntento(id: string, c: CambiosIntento): Promise<IntentoRegistro> {
@@ -224,6 +226,7 @@ export async function actualizarIntento(id: string, c: CambiosIntento): Promise<
     [F.asignadoEn]: c.asignadoEn,
     [F.documento]: c.documento,
   });
+  if (c.limpiarDocumento) fields[F.documento] = null;
   // Tarifa 0 (saldo PayPhone) es un valor válido: compactFields no lo quita.
   const res = await airtableMutation<AirtableMutationResponse>(tableUrl(T_PAGOS), {
     method: "PATCH",

@@ -20,3 +20,12 @@ export async function documentoDelPago(numero: string): Promise<string | null> {
   const a = r?.valor.estado === "hecho" ? r.valor.abonoId ?? "" : "";
   return a.startsWith(PREFIJO_DOC) ? a.slice(PREFIJO_DOC.length) : null;
 }
+
+/** Fase 3b: el documento que usó el pago se anuló → la reserva queda libre (otro puede tomarla). */
+export async function soltarReservaDelPago(numero: string): Promise<void> {
+  const clave = claveDeUnaProduccion(numero);
+  const r = await almacenBlob.leer(clave).catch(() => null);
+  if (!r) return;
+  await almacenBlob.reemplazar(clave, { codigo: "doc", ficha: `liberada:${Date.now()}`, estado: "en_curso", desde: "1970-01-01T00:00:00.000Z" }, r.etag)
+    .catch((e) => console.error("[pagos en línea] soltar reserva DeUna:", e instanceof Error ? e.message : "error"));
+}

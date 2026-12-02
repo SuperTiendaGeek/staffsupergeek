@@ -19,6 +19,7 @@ import "server-only";
 // lo único que se cobra al emitir es la VENTA ADICIONAL, que entra con su
 // propia cuenta (ver ./ventaAdicional.ts).
 
+import { liberarPagoDeUnaPorAnulacion } from "@/lib/pagos-en-linea/deuna-anulacion";
 import { esAbonoVigente } from "@/types/cuenta-unificada";
 import { getCuentaUnificada } from "@/lib/cuenta-unificada";
 import type { OrigenGancho } from "@/lib/facturacion/emitirFactura";
@@ -142,6 +143,11 @@ export async function revertirPuenteRecibo(input: {
     if (mov.abonoIds.length > 0) continue;   // pago de la cuenta: se queda en la orden
     if (mov.tipo !== "Ingreso") continue;    // nunca revertir un egreso previo
     try {
+      // Fase 3b DeUna: el pago vuelve a «Por asignar» y su ingreso se anula (sin egreso).
+      if (await liberarPagoDeUnaPorAnulacion(mov, `Recibo ${input.numeroRecibo}`)) {
+        total = round2(total + mov.monto);
+        continue;
+      }
       await crearMovimiento(
         {
           tipo: "Egreso",

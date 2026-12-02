@@ -1,5 +1,5 @@
 /** Fase 2 DeUna — un pago DeUna = un solo abono también al registrarlo a mano. Ejecutar: npm test pagos-en-linea */
-import { decidirAbonoDeUna, decidirPagoDeUnaEnDocumento, numeroRepetido, montoFijoDeUna, esNumeroDeUna, normalizarNumeroDeUna, puedeRegistrarDeUna, type PagoRecibidoDeUna } from "../abono-deuna";
+import { decidirAbonoDeUna, decidirPagoDeUnaEnDocumento, numeroRepetido, montoFijoDeUna, accionAnulacionDeUna, esNumeroDeUna, normalizarNumeroDeUna, puedeRegistrarDeUna, type PagoRecibidoDeUna } from "../abono-deuna";
 import { registrarUnaVez, type AlmacenReservas, type Reserva } from "../una-vez";
 
 let fallos = 0;
@@ -87,6 +87,11 @@ const pausa = (ms: number) => new Promise((r) => setTimeout(r, ms));
   assert(montoFijoDeUna({ metodoPago: "DeUna", referencia: N }), "pago DeUna elegido → su monto es fijo (no sigue al total de la venta)");
   assert(!montoFijoDeUna({ metodoPago: "DeUna", referencia: N, deunaManual: true }), "DeUna escrito a mano → el monto se puede ajustar");
   assert(!montoFijoDeUna({ metodoPago: "DeUna", referencia: "" }) && !montoFijoDeUna({ metodoPago: "Efectivo", referencia: "x" }), "sin pago elegido u otro método → sigue al total como siempre");
+
+  // Fase 3b: anular un documento cobrado con DeUna.
+  assert(accionAnulacionDeUna({ metodo: "DeUna", transaccionId: N, estado: "Pendiente" }) === "liberar", "anular: pago DeUna sin acreditar → vuelve a «Por asignar» y su ingreso se anula");
+  assert(accionAnulacionDeUna({ metodo: "DeUna", transaccionId: N, estado: "Acreditado" }) === "revision", "anular: pago DeUna ya acreditado → reverso de siempre y «En revisión»");
+  assert(accionAnulacionDeUna({ metodo: "Efectivo", transaccionId: "", estado: "Confirmado" }) === "ignorar" && accionAnulacionDeUna({ metodo: "DeUna", transaccionId: "48671223", estado: "Pendiente" }) === "ignorar", "anular: otro método o número antiguo → reverso de siempre");
 
   if (fallos) { console.error(`\n${fallos} fallo(s)`); process.exit(1); }
   console.log("\nTodo bien.");
