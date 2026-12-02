@@ -23,7 +23,7 @@ import {
 } from "./airtable";
 import {
   cierre, cuentaDelResumen, mismoMundo, puedeVerBandeja, diaEcuador, diasDelPeriodo, mejorSugerencia, rangoDias, resumenDelDia, sugerir,
-  type Candidato, type CandidatoSugerido, type CierrePasarela, type FilaPago, type MovimientoCierre, type Periodo, type ResumenBandeja,
+  type Candidato, type CandidatoSugerido, type CierrePasarela, type FilaPago, type MovimientoCierre, type Periodo, type ResumenBandeja, HORAS_PAGOS_DEUNA_ELEGIBLES,
 } from "./bandeja";
 import { identificacionCorta } from "./deuna-reglas";
 import { tarifaYNeto, type Ambiente, type Pasarela } from "./reglas";
@@ -245,9 +245,9 @@ export async function buscarCuentas(q: string, pago?: { monto: number; identific
 
 export type PagoDeUnaReciente = { codigo: string; monto: number; pagador: string; cedula: string; referencia: string; pagadoEn: string; ambiente: Ambiente };
 
-/** Pagos DeUna sin asignar de las últimas 2 horas (el empleado elige el suyo). */
+/** Pagos DeUna sin asignar de los últimos 3 días, del más reciente al más antiguo (el empleado elige el suyo). */
 export async function deUnaRecientes(): Promise<PagoDeUnaReciente[]> {
-  const lista = await deUnaPorAsignarRecientes(2);
+  const lista = await deUnaPorAsignarRecientes(HORAS_PAGOS_DEUNA_ELEGIBLES);
   // Los que ya se registraron a mano (mismo N.º de transferencia) no se ofrecen.
   const libres: IntentoRegistro[] = [];
   for (const i of lista) {
@@ -260,7 +260,7 @@ export async function deUnaRecientes(): Promise<PagoDeUnaReciente[]> {
   }
   return libres.map((i) => ({
     codigo: i.codigo, monto: i.monto, pagador: i.pagador, cedula: identificacionCorta(i.identificacion), referencia: i.autorizacion, pagadoEn: i.confirmadoEn || i.creado, ambiente: i.ambiente,
-  }));
+  })).sort((a, b) => Date.parse(b.pagadoEn) - Date.parse(a.pagadoEn));
 }
 
 // ─── Cierre del día ─────────────────────────────────────────────────────────

@@ -8,7 +8,7 @@
 
 import { useEffect, useState } from "react";
 import { Loader2, RefreshCw } from "lucide-react";
-import { fechaHoraEcuador } from "@/lib/pagos-en-linea/bandeja";
+import { cuandoPago } from "@/lib/pagos-en-linea/bandeja";
 
 type Reciente = { codigo: string; monto: number; pagador: string; cedula: string; referencia: string; pagadoEn: string };
 
@@ -81,7 +81,7 @@ export function ElegirPagoDeUna({ referencia, onElegir, manual, onManual }: {
         <b className="text-xs text-[#F0F0EC]">Elige el pago que recibiste</b>
         <button type="button" aria-label="Actualizar" onClick={() => setVuelta((n) => n + 1)} className="ml-auto text-[#B5B5AE]"><RefreshCw size={12} /></button>
       </div>
-      <p className="text-[11px] text-[#B5B5AE]">Pagos DeUna de las últimas 2 horas que todavía no están asignados.</p>
+      <p className="text-[11px] text-[#B5B5AE]">Pagos DeUna sin asignar de los últimos 3 días.</p>
       {lista === null && <p className="flex items-center gap-1.5 text-[11px] text-[#B5B5AE]"><Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden /> Buscando pagos…</p>}
       {lista && lista.length === 0 && (
         <p className="text-[11px] text-[#B5B5AE]">{error || "Todavía no aparece ninguno: espera unos segundos o escribe el número a mano."}</p>
@@ -92,7 +92,7 @@ export function ElegirPagoDeUna({ referencia, onElegir, manual, onManual }: {
           <button key={p.codigo} type="button" aria-pressed={on} onClick={() => onElegir({ referencia: p.referencia, monto: p.monto })}
             className={`grid w-full grid-cols-[14px_1fr_auto] items-center gap-x-2.5 gap-y-0.5 rounded-lg border px-2.5 py-2 text-left text-xs ${on ? "border-[#56E3A4] bg-[#56E3A4]/[0.07]" : "border-[#3A3A36] bg-[#1E1F1C]"}`}>
             <span className={`h-3.5 w-3.5 rounded-full border-2 ${on ? "border-[#56E3A4] bg-[radial-gradient(#56E3A4_40%,transparent_45%)]" : "border-[#6A6A62]"}`} aria-hidden />
-            <b className="text-[#F0F0EC]">{p.pagador || "Cliente DeUna"} · {fechaHoraEcuador(p.pagadoEn).slice(11)}</b>
+            <b className="text-[#F0F0EC]">{p.pagador || "Cliente DeUna"} · {cuandoPago(p.pagadoEn)}</b>
             <b className="tabular-nums text-[#F0F0EC]">{usd(p.monto)}</b>
             <span />
             <span className="tabular-nums text-[#B5B5AE]">{[p.cedula ? `cédula ${p.cedula}` : "", `transferencia ${p.referencia}`].filter(Boolean).join(" · ")}</span>

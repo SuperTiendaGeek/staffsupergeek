@@ -3,7 +3,7 @@
  * Ejecutar: npm test pagos-en-linea
  */
 import {
-  cierre, csvHistorial, cuentaDelResumen, diaEcuador, diasDelPeriodo, etiquetaEstado, fechaHoraEcuador, mejorSugerencia,
+  cierre, cuandoPago, csvHistorial, cuentaDelResumen, diaEcuador, diasDelPeriodo, etiquetaEstado, fechaHoraEcuador, mejorSugerencia,
   puedeVerBandeja, rangoDias, resumenDelDia, sugerir, urlCuenta, type Candidato, type FilaPago,
 } from "../bandeja";
 
@@ -17,6 +17,12 @@ assert(diaEcuador("2026-11-19T03:30:00.000Z") === "2026-11-18", "22:30 del 18 en
 assert(diaEcuador("2026-11-18T05:00:00.000Z") === "2026-11-18", "medianoche de Ecuador ya es el 18");
 assert(diaEcuador("2026-11-16T00:00:00.000Z") === "2026-11-16", "fecha sin hora (abono) se respeta");
 assert(fechaHoraEcuador("2026-11-18T19:32:00.000Z") === "2026-11-18 14:32", "hora de Ecuador para la lista");
+{
+  const ahora = new Date("2026-12-02T20:40:00.000Z"); // 15:40 en Ecuador
+  assert(cuandoPago("2026-12-02T18:23:49.000Z", ahora) === "hoy 13:23", "selector DeUna: pago de hoy → «hoy 13:23»");
+  assert(cuandoPago("2026-12-02T02:10:00.000Z", ahora) === "ayer 21:10", "selector DeUna: 21:10 del día anterior (en Ecuador) → «ayer»");
+  assert(cuandoPago("2026-11-30T14:12:00.000Z", ahora) === "30-nov 09:12", "selector DeUna: hace 2 días → «30-nov 09:12»");
+}
 const r = rangoDias("2026-11-18", "2026-11-18");
 assert(r.desde === "2026-11-18T05:00:00.000Z" && r.hasta === "2026-11-19T05:00:00.000Z", "rango de un día de Ecuador en UTC");
 assert(diasDelPeriodo("7dias", "2026-11-18").desde === "2026-11-12", "7 días: del 12 al 18");

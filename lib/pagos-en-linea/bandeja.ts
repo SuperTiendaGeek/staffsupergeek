@@ -102,6 +102,21 @@ export function fechaHoraEcuador(iso: string): string {
   return Number.isFinite(t) ? new Date(t - DESFASE).toISOString().slice(0, 16).replace("T", " ") : "";
 }
 
+/** Ventana de los pagos DeUna que se pueden elegir al cobrar (dueño, 2-dic-2026: 3 días). */
+export const HORAS_PAGOS_DEUNA_ELEGIBLES = 72;
+
+/** "hoy 13:23" · "ayer 18:05" · "30-nov 09:12" (hora de Ecuador) para el selector de pagos DeUna. */
+export function cuandoPago(iso: string, ahora: Date = new Date()): string {
+  const f = fechaHoraEcuador(iso);
+  if (!f) return "";
+  const hoy = fechaHoraEcuador(ahora.toISOString()).slice(0, 10);
+  const ayer = fechaHoraEcuador(new Date(ahora.getTime() - MS_DIA).toISOString()).slice(0, 10);
+  const dia = f.slice(0, 10);
+  const meses = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+  const etiqueta = dia === hoy ? "hoy" : dia === ayer ? "ayer" : `${Number(dia.slice(8, 10))}-${meses[Number(dia.slice(5, 7)) - 1]}`;
+  return `${etiqueta} ${f.slice(11)}`;
+}
+
 /** Rango [desde, hasta) en ISO UTC de días de Ecuador. Ej.: "2026-11-18" → 05:00Z a 05:00Z del 19. */
 export function rangoDias(desde: string, hasta: string): { desde: string; hasta: string } {
   const a = Date.parse(`${desde}T00:00:00Z`) + DESFASE;

@@ -8,7 +8,7 @@
 
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import { fechaHoraEcuador } from "@/lib/pagos-en-linea/bandeja";
+import { cuandoPago } from "@/lib/pagos-en-linea/bandeja";
 
 type Reciente = { codigo: string; monto: number; pagador: string; referencia: string; pagadoEn: string; ambiente: string };
 
@@ -72,7 +72,7 @@ export function DeUnaEnCobro({ referencia, manual, onManual, onElegir, disabled 
         <option value="">{lista === null ? "Buscando pagos DeUna…" : lista.length ? "Elegir pago DeUna…" : "Sin pagos DeUna recientes"}</option>
         {lista?.map((p) => (
           <option key={p.codigo} value={p.referencia}>
-            {`${p.pagador || "Cliente DeUna"} · ${fechaHoraEcuador(p.pagadoEn).slice(11)} · ${usd(p.monto)} · ···${p.referencia.slice(-4)}`}
+            {`${p.pagador || "Cliente DeUna"} · ${cuandoPago(p.pagadoEn)} · ${usd(p.monto)} · ···${p.referencia.slice(-4)}`}
           </option>
         ))}
       </select>
