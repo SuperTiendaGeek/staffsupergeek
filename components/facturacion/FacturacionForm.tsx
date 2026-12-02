@@ -1,5 +1,6 @@
 "use client";
 
+import { montoFijoDeUna } from "@/lib/pagos-en-linea/abono-deuna";
 import { useSaldoAFavorCliente } from "@/lib/saldo-favor/useSaldoAFavor";
 import { precioYDescuentoFinal } from "@/lib/facturacion/gancho/prefill";
 import { Fragment, useEffect, useRef, useState } from "react";
@@ -515,7 +516,7 @@ export function FacturacionForm({
   useEffect(() => {
     if (origen || reemplazoNC) return;
     setPagosMostrador((actual) =>
-      actual.length === 1 && Math.abs(actual[0].total - totales.importeTotal) > 0.005
+      actual.length === 1 && !montoFijoDeUna(actual[0]) && Math.abs(actual[0].total - totales.importeTotal) > 0.005
         ? [{ ...actual[0], total: totales.importeTotal }]
         : actual
     );
@@ -534,7 +535,7 @@ export function FacturacionForm({
     setPagosAdicionales((actual) => {
       if (totalAdicional <= 0.01) return actual.length ? [] : actual;
       if (actual.length === 0) return [nuevoPagoAdicional(totalAdicional)];
-      if (actual.length === 1 && actual[0].total !== totalAdicional) return [{ ...actual[0], total: totalAdicional }];
+      if (actual.length === 1 && !montoFijoDeUna(actual[0]) && actual[0].total !== totalAdicional) return [{ ...actual[0], total: totalAdicional }];
       return actual;
     });
   }, [modoCuenta, totalAdicional]);

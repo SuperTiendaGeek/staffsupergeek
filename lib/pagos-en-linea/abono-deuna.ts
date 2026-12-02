@@ -135,3 +135,12 @@ export function decidirPagoDeUnaEnDocumento(input: {
   }
   return decidirAbonoDeUna({ ...input, esPrueba: false });
 }
+
+/**
+ * Fila de cobro con un pago DeUna ELEGIDO de la lista: su monto es el del pago
+ * y nada lo cambia (ni "el cobro sigue al total de la venta"). Corrección
+ * 2-dic: el formulario pisaba $1 con $8 al cambiar el precio.
+ */
+export function montoFijoDeUna(p: { metodoPago: string; referencia: string; deunaManual?: boolean }): boolean {
+  return p.metodoPago === "DeUna" && !p.deunaManual && !!p.referencia.trim();
+}

@@ -5,6 +5,7 @@
 // Dedicado; reutiliza los endpoints de clientes/productos, sin tocar el
 // formulario de facturas de producción.
 
+import { montoFijoDeUna } from "@/lib/pagos-en-linea/abono-deuna";
 import { useSaldoAFavorCliente } from "@/lib/saldo-favor/useSaldoAFavor";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { AvisoNovedadVenta, cerrarNovedadesVendidas, hayAvisoPendiente, type EstadoAvisoNovedad } from "@/components/shipping-v2/novedades/AvisoNovedadVenta";
@@ -94,7 +95,7 @@ export function ReciboForm({ prefactura, origen, bannerOrigen, saldoPorCobrar }:
     setPagosAdicionales((actual) => {
       if (totalAdicional <= 0.01) return actual.length ? [] : actual;
       if (actual.length === 0) return [nuevoPagoAdicional(totalAdicional)];
-      if (actual.length === 1 && actual[0].total !== totalAdicional) return [{ ...actual[0], total: totalAdicional }];
+      if (actual.length === 1 && !montoFijoDeUna(actual[0]) && actual[0].total !== totalAdicional) return [{ ...actual[0], total: totalAdicional }];
       return actual;
     });
   }, [origen, totalAdicional]);
@@ -103,7 +104,7 @@ export function ReciboForm({ prefactura, origen, bannerOrigen, saldoPorCobrar }:
   useEffect(() => {
     if (origen) return;
     setPagosMostrador((actual) =>
-      actual.length === 1 && Math.abs(actual[0].total - total) > 0.005 ? [{ ...actual[0], total }] : actual
+      actual.length === 1 && !montoFijoDeUna(actual[0]) && Math.abs(actual[0].total - total) > 0.005 ? [{ ...actual[0], total }] : actual
     );
   }, [origen, total]);
 
