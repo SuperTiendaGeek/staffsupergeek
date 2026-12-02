@@ -1,5 +1,5 @@
 /** Fase 2 DeUna — un pago DeUna = un solo abono también al registrarlo a mano. Ejecutar: npm test pagos-en-linea */
-import { decidirAbonoDeUna, decidirPagoDeUnaEnDocumento, numeroRepetido, esNumeroDeUna, normalizarNumeroDeUna, puedeRegistrarDeUna, type PagoRecibidoDeUna } from "../abono-deuna";
+import { decidirAbonoDeUna, decidirPagoDeUnaEnDocumento, numeroRepetido, montoFijoDeUna, esNumeroDeUna, normalizarNumeroDeUna, puedeRegistrarDeUna, type PagoRecibidoDeUna } from "../abono-deuna";
 import { registrarUnaVez, type AlmacenReservas, type Reserva } from "../una-vez";
 
 let fallos = 0;
@@ -82,6 +82,11 @@ const pausa = (ms: number) => new Promise((r) => setTimeout(r, ms));
   assert(!decidirPagoDeUnaEnDocumento({ ...doc, pagos: [{ ...libre, ambiente: "Prueba" }] }).ok, "documento: pago de QA → no se usa en documentos reales");
   assert(decidirPagoDeUnaEnDocumento({ ...doc, pagos: [] }).ok, "documento: aviso aún no llegó (Staff escribe el número) → se acepta");
   assert(numeroRepetido([{ numero: N, monto: 1 }, { numero: "2944 1353 9315", monto: 2 }]) === N && numeroRepetido([{ numero: N, monto: 1 }]) === null, "el mismo pago dos veces en un documento → detectado");
+
+  // Corrección 2-dic: el cobro de un solo método "sigue al total" salvo un pago DeUna elegido.
+  assert(montoFijoDeUna({ metodoPago: "DeUna", referencia: N }), "pago DeUna elegido → su monto es fijo (no sigue al total de la venta)");
+  assert(!montoFijoDeUna({ metodoPago: "DeUna", referencia: N, deunaManual: true }), "DeUna escrito a mano → el monto se puede ajustar");
+  assert(!montoFijoDeUna({ metodoPago: "DeUna", referencia: "" }) && !montoFijoDeUna({ metodoPago: "Efectivo", referencia: "x" }), "sin pago elegido u otro método → sigue al total como siempre");
 
   if (fallos) { console.error(`\n${fallos} fallo(s)`); process.exit(1); }
   console.log("\nTodo bien.");
