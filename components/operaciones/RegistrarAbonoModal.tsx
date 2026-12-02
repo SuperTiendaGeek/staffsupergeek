@@ -1,6 +1,7 @@
 "use client";
 
 import { ElegirPagoDeUna } from "@/components/pagos-en-linea/ElegirPagoDeUna";
+import { esNumeroDeUna } from "@/lib/pagos-en-linea/abono-deuna";
 import { useEffect, useState } from "react";
 import { X, DollarSign } from "lucide-react";
 import { METODOS_COBRO_NUEVO, etiquetaMetodoPago, requiereNumeroTransaccion } from "@/types/abonos";
@@ -35,6 +36,8 @@ export function RegistrarAbonoModal({ operacionId, ordenId, montoSugerido, saldo
   const [fechaAbono, setFechaAbono] = useState(defaultEcuadorDatetime);
   const [comprobante, setComprobante] = useState<File | null>(null);
   const [numeroTransaccion, setNumeroTransaccion] = useState("");
+  /** Fase 2 DeUna: número escrito a mano (excepción) en vez de elegido de la lista. */
+  const [deUnaManual, setDeUnaManual] = useState(false);
   const [observacion, setObservacion] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -65,6 +68,14 @@ export function RegistrarAbonoModal({ operacionId, ordenId, montoSugerido, saldo
     e.preventDefault();
     if (!montoValido) {
       setError("El monto debe ser mayor a 0.");
+      return;
+    }
+    if (metodoPago === "DeUna" && !deUnaManual && !numeroTransaccion.trim()) {
+      setError("Elige el pago DeUna de la lista.");
+      return;
+    }
+    if (metodoPago === "DeUna" && deUnaManual && !esNumeroDeUna(numeroTransaccion)) {
+      setError("El número DeUna tiene 12 dígitos: es el «Nro. de transacción» del comprobante de DeUna.");
       return;
     }
     if (requiereNumeroTransaccion(metodoPago) && !numeroTransaccion.trim()) {
@@ -198,6 +209,8 @@ export function RegistrarAbonoModal({ operacionId, ordenId, montoSugerido, saldo
                 min="0.01"
                 value={monto}
                 onChange={(e) => setMonto(e.target.value)}
+                readOnly={metodoPago === "DeUna" && !deUnaManual && !!numeroTransaccion}
+                title={metodoPago === "DeUna" && !deUnaManual && !!numeroTransaccion ? "Monto del pago DeUna elegido" : undefined}
                 required
                 disabled={loading}
                 placeholder="0.00"
@@ -220,6 +233,8 @@ export function RegistrarAbonoModal({ operacionId, ordenId, montoSugerido, saldo
               value={metodoPago}
               onChange={(e) => {
                 setMetodoPago(e.target.value);
+                setDeUnaManual(false);
+                if (metodoPago === "DeUna" || e.target.value === "DeUna") setNumeroTransaccion("");
                 if (e.target.value === METODO_SALDO_A_FAVOR) {
                   const usable = maximoUsable(saldoAFavor, montoSugerido ?? saldoAFavor);
                   if (usable > 0) setMonto(usable.toFixed(2));
@@ -281,12 +296,13 @@ export function RegistrarAbonoModal({ operacionId, ordenId, montoSugerido, saldo
 
           {/* Maqueta 12b: con DeUna se elige el pago que ya llegó. */}
           {metodoPago === "DeUna" && (
-            <ElegirPagoDeUna referencia={numeroTransaccion}
+            <ElegirPagoDeUna referencia={numeroTransaccion} manual={deUnaManual}
+              onManual={(m) => { setDeUnaManual(m); setNumeroTransaccion(""); }}
               onElegir={(p) => { setNumeroTransaccion(p.referencia); setMonto(p.monto.toFixed(2)); }} />
           )}
 
-          {/* N° Transacción */}
-          <div className="flex flex-col gap-1.5">
+          {/* N° Transacción (con DeUna, solo si se escribe a mano: fase 2) */}
+          {(metodoPago !== "DeUna" || deUnaManual) && <div className="flex flex-col gap-1.5">
             <label htmlFor="abono-nro" className="text-xs font-medium text-[#8A8A80]">
               N° de Transacción{" "}
               {requiereNumeroTransaccion(metodoPago) ? (
@@ -301,10 +317,10 @@ export function RegistrarAbonoModal({ operacionId, ordenId, montoSugerido, saldo
               value={numeroTransaccion}
               onChange={(e) => setNumeroTransaccion(e.target.value)}
               disabled={loading}
-              placeholder="Código o referencia del banco"
+              placeholder={metodoPago === "DeUna" ? "12 dígitos del comprobante DeUna" : "Código o referencia del banco"}
               className="w-full rounded-lg border border-[#3A3A36] bg-[#252622] px-3 py-2.5 text-sm text-[#F0F0EC] placeholder-[#4A4A46] outline-none transition focus:border-[#D7FF4F]/60 focus:ring-1 focus:ring-[#D7FF4F]/20 disabled:opacity-50"
             />
-          </div>
+          </div>}
           </>)}
 
           {/* Observación */}

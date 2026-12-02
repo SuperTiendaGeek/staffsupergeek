@@ -14,15 +14,22 @@ type Reciente = { codigo: string; monto: number; pagador: string; cedula: string
 
 const usd = (n: number) => `$${(Math.round(n * 100) / 100).toFixed(2)}`;
 
-export function ElegirPagoDeUna({ referencia, onElegir }: {
+// Fase 2 (dueño, 2-dic-2026): el pago se ELIGE de la lista y su monto queda
+// fijo. Escribir el número a mano es la excepción (DeUna tarda y el cliente
+// muestra el pago): solo Staff y Administradores, 12 dígitos. Los técnicos no
+// registran pagos DeUna. El servidor lo vuelve a validar (abono-deuna.ts).
+export function ElegirPagoDeUna({ referencia, onElegir, manual, onManual }: {
   /** N.º de transacción escrito en el formulario (para marcar el elegido). */
   referencia: string;
   onElegir: (pago: { referencia: string; monto: number }) => void;
+  /** ¿El empleado está escribiendo el número a mano? */
+  manual: boolean;
+  onManual: (manual: boolean) => void;
 }) {
   const [lista, setLista] = useState<Reciente[] | null>(null);
   const [error, setError] = useState("");
   const [vuelta, setVuelta] = useState(0);
-  // Técnicos no usan la bandeja: sin permiso, no se muestra nada (escriben el número a mano).
+  // Técnicos no usan la bandeja ni registran pagos DeUna (fase 2).
   const [sinPermiso, setSinPermiso] = useState(false);
 
   useEffect(() => {
@@ -41,12 +48,31 @@ export function ElegirPagoDeUna({ referencia, onElegir }: {
 
   // Mientras espera, se vuelve a consultar cada 10 s (el aviso de DeUna tarda segundos).
   useEffect(() => {
-    if (sinPermiso) return;
+    if (sinPermiso || manual) return;
     const t = setInterval(() => setVuelta((n) => n + 1), 10_000);
     return () => clearInterval(t);
-  }, [sinPermiso]);
+  }, [sinPermiso, manual]);
 
-  if (sinPermiso) return null;
+  if (sinPermiso) {
+    return (
+      <p className="rounded-lg border border-[#3A3A36] bg-[#171814] p-2.5 text-[11px] text-[#F0C75E]">
+        Los pagos DeUna los registra el personal de Staff o Administración.
+      </p>
+    );
+  }
+
+  if (manual) {
+    return (
+      <div className="space-y-1.5 rounded-lg border border-[#3A3A36] bg-[#171814] p-2.5">
+        <div className="flex items-center gap-2">
+          <span className="inline-flex h-[20px] items-center rounded-full bg-[#8DB8FF]/[0.13] px-2 text-[11px] font-semibold text-[#8DB8FF]">DeUna</span>
+          <b className="text-xs text-[#F0F0EC]">Número escrito a mano</b>
+          <button type="button" onClick={() => onManual(false)} className="ml-auto text-[11px] font-semibold text-[#8DB8FF] underline-offset-2 hover:underline">Volver a la lista</button>
+        </div>
+        <p className="text-[11px] text-[#B5B5AE]">Solo si DeUna tarda y el cliente te muestra el pago: escribe abajo el «Nro. de transacción» de 12 dígitos de su comprobante y el monto que pagó.</p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-1.5 rounded-lg border border-[#3A3A36] bg-[#171814] p-2.5">
@@ -74,7 +100,8 @@ export function ElegirPagoDeUna({ referencia, onElegir }: {
           </button>
         );
       })}
-      <p className="text-[11px] text-[#B5B5AE]">El número de transferencia se llena solo. Así un mismo pago no se puede registrar dos veces.</p>
+      <p className="text-[11px] text-[#B5B5AE]">El número y el monto se llenan solos y no se pueden cambiar: un mismo pago no se registra dos veces.</p>
+      <button type="button" onClick={() => onManual(true)} className="text-[11px] font-semibold text-[#8DB8FF] underline-offset-2 hover:underline">¿DeUna tarda y el cliente te muestra el pago? Escribir el número</button>
     </div>
   );
 }

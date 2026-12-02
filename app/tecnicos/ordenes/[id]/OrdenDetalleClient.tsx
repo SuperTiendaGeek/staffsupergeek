@@ -1,6 +1,7 @@
 "use client";
 
 import { ElegirPagoDeUna } from "@/components/pagos-en-linea/ElegirPagoDeUna";
+import { esNumeroDeUna } from "@/lib/pagos-en-linea/abono-deuna";
 import { isAdministratorRole } from "@/lib/apps";
 import Link from "next/link";
 import Image from "next/image";
@@ -560,6 +561,9 @@ export function OrdenDetalleClient() {
   const [abonoMonto, setAbonoMonto] = useState("");
   const [abonoMetodoPago, setAbonoMetodoPago] = useState("");
   const [abonoNumeroTransaccion, setAbonoNumeroTransaccion] = useState("");
+  /** Fase 2 DeUna: número escrito a mano (excepción) en vez de elegido de la lista. */
+  const [abonoDeUnaManual, setAbonoDeUnaManual] = useState(false);
+  const deUnaElegido = abonoMetodoPago === "DeUna" && !abonoDeUnaManual && !!abonoNumeroTransaccion;
   const [abonoObservacion, setAbonoObservacion] = useState("");
   const [abonoComprobanteFile, setAbonoComprobanteFile] = useState<File | null>(null);
   const [abonoSaving, setAbonoSaving] = useState(false);
@@ -647,6 +651,7 @@ export function OrdenDetalleClient() {
     setAbonoMonto("");
     setAbonoMetodoPago("");
     setAbonoNumeroTransaccion("");
+    setAbonoDeUnaManual(false);
     setAbonoObservacion("");
     setAbonoComprobanteFile(null);
     setAbonoError(null);
@@ -729,6 +734,14 @@ export function OrdenDetalleClient() {
     }
     if (!esMetodoCobroNuevoValido(metodoPago)) {
       setAbonoError("El método de pago seleccionado no es válido.");
+      return;
+    }
+    if (metodoPago === "DeUna" && !abonoDeUnaManual && !abonoNumeroTransaccion.trim()) {
+      setAbonoError("Elige el pago DeUna de la lista.");
+      return;
+    }
+    if (metodoPago === "DeUna" && abonoDeUnaManual && !esNumeroDeUna(abonoNumeroTransaccion)) {
+      setAbonoError("El número DeUna tiene 12 dígitos: es el «Nro. de transacción» del comprobante de DeUna.");
       return;
     }
     if (requiereNumeroTransaccion(metodoPago) && !abonoNumeroTransaccion.trim()) {
@@ -1763,8 +1776,10 @@ export function OrdenDetalleClient() {
                           value={abonoMonto}
                           onChange={(e) => setAbonoMonto(e.target.value)}
                           placeholder="0.00"
-                          className="w-full bg-transparent px-3 py-2 text-sm text-[#F5F5F5] placeholder:text-[#A7A7A7]/50 focus:outline-none"
+                          className="w-full bg-transparent px-3 py-2 text-sm text-[#F5F5F5] placeholder:text-[#A7A7A7]/50 focus:outline-none read-only:text-[#A7A7A7]"
                           disabled={abonoSaving}
+                          readOnly={deUnaElegido}
+                          title={deUnaElegido ? "Monto del pago DeUna elegido" : undefined}
                         />
                       </div>
                     </div>
@@ -1778,6 +1793,8 @@ export function OrdenDetalleClient() {
                       value={abonoMetodoPago}
                       onChange={(e) => {
                         setAbonoMetodoPago(e.target.value);
+                        setAbonoDeUnaManual(false);
+                        if (abonoMetodoPago === "DeUna" || e.target.value === "DeUna") setAbonoNumeroTransaccion("");
                         if (e.target.value === METODO_SALDO_A_FAVOR) {
                           const usable = maximoUsable(saldoAFavorCliente, Math.max(0, cuentaUnificada?.saldo ?? 0));
                           if (usable > 0) setAbonoMonto(usable.toFixed(2));
@@ -1802,11 +1819,12 @@ export function OrdenDetalleClient() {
                     </select>
                   </div>
                   {abonoMetodoPago === "DeUna" && (
-                    <ElegirPagoDeUna referencia={abonoNumeroTransaccion}
+                    <ElegirPagoDeUna referencia={abonoNumeroTransaccion} manual={abonoDeUnaManual}
+                      onManual={(m) => { setAbonoDeUnaManual(m); setAbonoNumeroTransaccion(""); }}
                       onElegir={(p) => { setAbonoNumeroTransaccion(p.referencia); setAbonoMonto(p.monto.toFixed(2)); }} />
                   )}
                   {abonoMetodoPago !== METODO_SALDO_A_FAVOR && (<>
-                  <div className="space-y-1">
+                  {(abonoMetodoPago !== "DeUna" || abonoDeUnaManual) && <div className="space-y-1">
                     <label className="text-xs font-medium text-[#A7A7A7]">
                       N° de transacción{" "}
                       {requiereNumeroTransaccion(abonoMetodoPago) ? (
@@ -1819,11 +1837,12 @@ export function OrdenDetalleClient() {
                       type="text"
                       value={abonoNumeroTransaccion}
                       onChange={(e) => setAbonoNumeroTransaccion(e.target.value)}
-                      placeholder="Ej. referencia de la transferencia"
+                      placeholder={abonoMetodoPago === "DeUna" ? "12 dígitos del comprobante DeUna" : "Ej. referencia de la transferencia"}
+                      inputMode={abonoMetodoPago === "DeUna" ? "numeric" : undefined}
                       className="w-full rounded-lg border border-[#3A3A36] bg-[#1E1F1C] px-3 py-2 text-sm text-[#F5F5F5] focus:border-[#D7FF4F]/70 focus:outline-none"
                       disabled={abonoSaving}
                     />
-                  </div>
+                  </div>}
                   <div className="space-y-1">
                     <label className="text-xs font-medium text-[#A7A7A7]">Registrado por</label>
                     <div className="w-full rounded-lg border border-[#3A3A36] bg-[#1E1F1C]/60 px-3 py-2 text-sm text-[#A7A7A7]">

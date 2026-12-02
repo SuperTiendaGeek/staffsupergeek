@@ -4,6 +4,7 @@ import { requireTecnicosSession } from "@/lib/tecnicos/api-auth";
 import { crearMovimientoParaAbono } from "@/lib/finanzas/puentes/abonos";
 import { esMetodoCobroNuevoValido, requiereNumeroTransaccion } from "@/types/abonos";
 import { verificarAbonoPermitido } from "@/lib/facturacion/gancho/cobroOrigen";
+import { registrarAbonoDeUna } from "@/lib/pagos-en-linea/servidor";
 
 export const dynamic = "force-dynamic";
 
@@ -160,7 +161,7 @@ export async function POST(request: Request, { params }: Params) {
   }
 
   try {
-    const result = await createAbonoPorOrden({
+    const crear = () => createAbonoPorOrden({
       ordenRecordId,
       fecha,
       monto,
@@ -171,6 +172,24 @@ export async function POST(request: Request, { params }: Params) {
       comprobante,
       comprobanteArchivo,
     });
+    let result: Awaited<ReturnType<typeof createAbonoPorOrden>>;
+    if (metodoPago === "DeUna") {
+      // Fase 2 DeUna (2-dic): un pago DeUna = un solo abono; solo Staff/Administradores.
+      let creado: Awaited<ReturnType<typeof createAbonoPorOrden>> | null = null;
+      const r = await registrarAbonoDeUna({
+        destino: { origen: "Orden", id: ordenRecordId },
+        rol: session!.user.rol,
+        usuario: registradoPor || "Portal",
+        numero: numeroTransaccion ?? "",
+        monto,
+        crear: async () => { creado = await crear(); return creado.abono.id; },
+      });
+      if (!r.ok) return NextResponse.json({ success: false, error: r.error }, { status: r.status });
+      if (!creado) return NextResponse.json({ success: false, error: "Ese pago DeUna ya estaba registrado." }, { status: 409 });
+      result = creado;
+    } else {
+      result = await crear();
+    }
 
     // Puente 20.2 — nunca bloquea el registro del abono si falla.
     let warning = result.warning ?? null;

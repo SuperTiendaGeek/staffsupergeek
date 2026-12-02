@@ -248,6 +248,12 @@ export async function intentosPorTransaccion(idTransaccion: string): Promise<Int
   return listar(`{${F.idTransaccion}}='${escapeFormulaString(idTransaccion)}'`, 10);
 }
 
+/** Pagos DeUna con ese N.º de transferencia ("Autorización"), del más antiguo al más nuevo (fase 2). */
+export async function intentosPorAutorizacion(numero: string): Promise<IntentoRegistro[]> {
+  if (!numero) return [];
+  return listar(`AND({${F.autorizacion}}='${escapeFormulaString(numero)}',{${F.pasarela}}='DeUna')`, 10);
+}
+
 async function inversos(tabla: string, recordId: string, campoId: string): Promise<string[]> {
   const u = `${tableUrl(tabla)}/${encodeURIComponent(recordId)}?returnFieldsByFieldId=true`;
   const r = await airtableRequest<AirtableRecord>(u).catch(() => null);

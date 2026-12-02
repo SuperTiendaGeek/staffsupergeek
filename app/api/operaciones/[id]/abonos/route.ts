@@ -5,6 +5,7 @@ import { crearMovimientoParaAbono } from "@/lib/finanzas/puentes/abonos";
 import { esMetodoCobroNuevoValido, requiereNumeroTransaccion } from "@/types/abonos";
 import { verificarAbonoPermitido } from "@/lib/facturacion/gancho/cobroOrigen";
 import { confirmarPedidoSiPagado } from "@/lib/pedidos-especiales/enlace";
+import { registrarAbonoDeUna } from "@/lib/pagos-en-linea/servidor";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -72,7 +73,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
   }
 
   try {
-    const { id: newId } = await crearAbono({
+    const crear = async () => (await crearAbono({
       monto,
       metodoPago,
       fechaAbono,
@@ -81,7 +82,25 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       registradoPor,
       operacionId,
       ordenId,
-    });
+    })).id;
+    let newId: string;
+    if (metodoPago === "DeUna") {
+      // Fase 2 DeUna (2-dic): un pago DeUna = un solo abono; solo Staff/Administradores.
+      let creado: string | null = null;
+      const r = await registrarAbonoDeUna({
+        destino: { origen: "Pedido", id: operacionId },
+        rol: session!.user.rol,
+        usuario: registradoPor,
+        numero: numeroTransaccion ?? "",
+        monto,
+        crear: async () => { creado = await crear(); return creado; },
+      });
+      if (!r.ok) return NextResponse.json({ success: false, error: r.error }, { status: r.status });
+      if (!creado) return NextResponse.json({ success: false, error: "Ese pago DeUna ya estaba registrado." }, { status: 409 });
+      newId = creado;
+    } else {
+      newId = await crear();
+    }
 
     // Upload comprobante to Airtable content API if provided
     if (comprobanteFile && comprobanteFile.size > 0) {

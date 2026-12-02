@@ -58,8 +58,10 @@ import {
   MINUTOS_GRACIA_DEUNA, MINUTOS_VIGENCIA_DEUNA, ReintentarLuego, evaluarInfo, problemasDeUna, nombrePropio, type AvisoDeUna, type InfoDeUna,
 } from "./deuna-reglas";
 import {
-  actualizarIntento, crearIntento, intentoPorCodigo, intentosDeLaOrden, intentosDelPedido, intentosPorConciliar, intentosPorTransaccion, type IntentoRegistro,
+  actualizarIntento, crearIntento, intentoPorCodigo, intentosDeLaOrden, intentosDelPedido, intentosPorAutorizacion, intentosPorConciliar, intentosPorTransaccion, type IntentoRegistro,
 } from "./airtable";
+import { decidirAbonoDeUna } from "./abono-deuna";
+import { esDePrueba } from "@/lib/pruebas/servidor";
 import {
   CODIGO_PAGO_REGEX, decidirAplicacion, decidirAplicacionOrden, desgloseIva, estadoVisible, evaluarConfirmacion,
   leerDecision, minutosDesde, montoACobrar, montoDeOpcion, opcionesDePagoOrden, resumenPago, tarifaYNeto, textoDecision,
@@ -732,6 +734,15 @@ export async function asignarPagoRecibido(input: { codigo: string; destino: Dest
   return withLock(llave(d), async (): Promise<ResultadoAsignar> => {
     const intento = await intentoPorCodigo(input.codigo);
     if (!intento || intento.estado !== "Por asignar") return { ok: false, status: 409, error: "Ese pago ya no está por asignar (alguien lo asignó o lo descartó)." };
+    // Fase 2 (2-dic): si alguien ya lo registró a mano (mismo N.º de transferencia),
+    // no se asigna otra vez: se enlaza a ese abono y se avisa.
+    if (intento.pasarela === "DeUna" && intento.autorizacion) {
+      const manual = (await abonosDeTransaccion(intento.autorizacion, "DeUna"))[0];
+      if (manual) {
+        await actualizarIntento(intento.id, { estado: "Aplicado", abonoId: manual.id, detalle: "Ya estaba registrado a mano (mismo N.º de transferencia)." });
+        return { ok: false, status: 409, error: `Ese pago ya estaba registrado (ABO-${String(manual.idAbono).padStart(6, "0")}): no se volvió a registrar.` };
+      }
+    }
     const cuenta = await cuentaCaja(d);
     // D2: un pago de pruebas (QA) solo va a una cuenta «Es prueba»; uno real, nunca.
     if ((intento.ambiente === "Prueba") !== cuenta.esPrueba) {
@@ -757,6 +768,80 @@ export async function asignarPagoRecibido(input: { codigo: string; destino: Dest
     await aplicarConAviso(asignado);
     return { ok: true, codigo: intento.codigo };
   });
+}
+
+// ─── Fase 2 (2-dic): «Registrar pago» con DeUna ─────────────────────────────
+
+export type ResultadoAbonoDeUna = { ok: true; abonoId: string; codigo: string | null } | { ok: false; status: number; error: string };
+
+/** "OR000593" / "OP-2026-000152" del texto del pago ("PL-000019 · OR000593 · $2.00 · DeUna"). */
+const cuentaDelPago = (i: IntentoRegistro) => i.pago.split(" · ").find((t) => /^(OR\d+|OP-\d{4}-\d+)$/.test(t.trim()))?.trim() ?? "";
+
+/**
+ * Un empleado registra un abono DeUna en una orden u operación (elegido de la
+ * lista o, si DeUna tarda, escrito a mano). Reglas en ./abono-deuna.ts. Toma
+ * la MISMA reserva que el aviso y la revisión automática (una-vez.ts): dos
+ * pantallas a la vez, o el empleado y el aviso a la vez, nunca registran el
+ * mismo pago dos veces. Si el pago estaba "Por asignar", queda asignado a esta
+ * cuenta en el mismo paso (sale de la lista y de la bandeja).
+ * `crear` registra el abono (la ruta de siempre) y devuelve su id.
+ */
+export async function registrarAbonoDeUna(input: {
+  destino: Destino; rol: string | undefined; usuario: string; numero: string; monto: number; crear: () => Promise<string>;
+}): Promise<ResultadoAbonoDeUna> {
+  const d = input.destino;
+  const numero = input.numero.replace(/\s+/g, "");
+  let codigoCuenta = "";
+  let esPrueba: boolean;
+  try {
+    const c = await cuentaCaja(d);
+    codigoCuenta = c.codigo;
+    esPrueba = c.esPrueba;
+  } catch {
+    esPrueba = await esDePrueba({ tipo: d.origen === "Pedido" ? "operacion" : "orden", id: d.id });
+  }
+  const valido = /^\d{12}$/.test(numero);
+  const [pagos, abonos] = valido
+    ? await Promise.all([intentosPorAutorizacion(numero), abonosDeTransaccion(numero, "DeUna")])
+    : [[], []];
+  const decision = decidirAbonoDeUna({
+    rol: input.rol, numero, monto: input.monto, esPrueba, abonos,
+    pagos: pagos.map((i) => ({ codigo: i.codigo, estado: i.estado, monto: i.monto, ambiente: i.ambiente, cuenta: cuentaDelPago(i) })),
+  });
+  if (!decision.ok) return decision;
+  const tomado = decision.tomar ? pagos.find((i) => i.codigo === decision.tomar!.codigo) ?? null : null;
+
+  let abonoId: string;
+  try {
+    const r = await registrarUnaVez({
+      clave: claveReserva("DeUna", decision.ambiente, numero, huellaNumero),
+      codigo: tomado?.codigo ?? `manual:${d.id}`,
+      almacen: almacenBlob,
+      buscarAbono: async () => (await abonosDeTransaccion(numero, "DeUna"))[0]?.id ?? null,
+      crearAbono: input.crear,
+    });
+    if (r.tipo === "ocupado") return { ok: false, status: 409, error: "Ese pago DeUna se está registrando ahora mismo en otra pantalla. Espera unos segundos y revisa la cuenta." };
+    if (!r.nuevo) return { ok: false, status: 409, error: "Ese pago DeUna acaba de registrarse en otra cuenta. No se puede registrar dos veces." };
+    abonoId = r.abonoId;
+  } catch (e) {
+    // Almacén de reservas caído: no se bloquea la caja; se vuelve a revisar justo antes de registrar.
+    console.error("[pagos en línea] reserva del abono DeUna:", e instanceof Error ? e.message : "error");
+    if ((await abonosDeTransaccion(numero, "DeUna")).length) {
+      return { ok: false, status: 409, error: "Ese pago DeUna acaba de registrarse en otra cuenta. No se puede registrar dos veces." };
+    }
+    abonoId = await input.crear();
+  }
+
+  if (tomado) {
+    const ahora = new Date().toISOString();
+    await actualizarIntento(tomado.id, {
+      origen: d.origen, pedidoId: d.origen === "Pedido" ? d.id : undefined, ordenId: d.origen === "Orden" ? d.id : undefined,
+      estado: "Aplicado", abonoId, asignadoPor: input.usuario, asignadoEn: ahora,
+      detalle: "Elegido en «Registrar pago».",
+      pago: resumenPago({ codigo: tomado.codigo, cuenta: codigoCuenta, monto: tomado.monto, pasarela: "DeUna", ambiente: tomado.ambiente }),
+    }).catch((e) => console.error("[pagos en línea] enlazar pago elegido:", tomado.codigo, e));
+  }
+  return { ok: true, abonoId, codigo: tomado?.codigo ?? null };
 }
 
 /** "No corresponde" (solo Administradores): el pago sale de la bandeja con su motivo. */
