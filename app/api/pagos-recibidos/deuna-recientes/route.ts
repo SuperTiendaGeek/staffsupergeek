@@ -4,7 +4,7 @@ import { deUnaRecientes, sesionBandeja } from "@/lib/pagos-en-linea/bandeja-serv
 export const dynamic = "force-dynamic";
 
 // Maqueta 12b: en "Registrar pago" con DeUna, los pagos DeUna recibidos en las
-// últimas 2 horas que todavía no están asignados (el empleado elige el suyo).
+// últimos 3 días que todavía no están asignados (el empleado elige el suyo).
 const NO_CACHE = { "Cache-Control": "no-store" };
 
 export async function GET() {
