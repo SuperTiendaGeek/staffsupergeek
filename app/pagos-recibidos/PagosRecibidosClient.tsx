@@ -190,7 +190,7 @@ function Pestana({ activa, onClick, children }: { activa: boolean; onClick: () =
 function FilaBandeja({ f, hoy, admin, seleccionada, onAsignar, onListo }: {
   f: FilaPendiente; hoy: string; admin: boolean; seleccionada: boolean; onAsignar: () => void; onListo: (texto: string) => void;
 }) {
-  const [motivo, setMotivo] = useState<"no" | "revisado" | null>(null);
+  const [motivo, setMotivo] = useState<"no" | "revisado" | "saldo" | null>(null);
   const [texto, setTexto] = useState("");
   const [ocupado, setOcupado] = useState(false);
   const [error, setError] = useState("");
@@ -209,11 +209,16 @@ function FilaBandeja({ f, hoy, admin, seleccionada, onAsignar, onListo }: {
     setOcupado(true); setError("");
     const r = motivo === "no"
       ? await enviar("/api/pagos-recibidos/descartar", { codigo: f.codigo, motivo: texto })
-      : await enviar("/api/pagos-recibidos/revisado", { codigo: f.codigo, nota: texto });
+      : motivo === "saldo"
+        ? await enviar("/api/pagos-recibidos/saldo-favor", { codigo: f.codigo, cedula: texto })
+        : await enviar("/api/pagos-recibidos/revisado", { codigo: f.codigo, nota: texto });
     setOcupado(false);
     if (!r.ok) { setError(r.error); return; }
-    onListo(motivo === "no" ? `${f.codigo} quedó como «No corresponde».` : `${f.codigo} quedó revisado.`);
+    onListo(motivo === "no" ? `${f.codigo} quedó como «No corresponde».`
+      : motivo === "saldo" ? `${usd(f.monto)} de ${f.codigo} pasó a saldo a favor del cliente. Para devolverlo: ficha del cliente → «Devolver».`
+      : `${f.codigo} quedó revisado.`);
   }
+  const deUnaReal = f.pasarela === "DeUna" && f.ambiente !== "Prueba";
 
   return (
     <div className={`grid grid-cols-[64px_92px_minmax(0,1fr)_auto] items-start gap-3 border-t border-[#2C2D29] px-3.5 py-3 first:border-t-0 max-md:grid-cols-[1fr] ${seleccionada ? "bg-[#D7FF4F]/[0.04]" : ""}`}>
@@ -228,7 +233,7 @@ function FilaBandeja({ f, hoy, admin, seleccionada, onAsignar, onListo }: {
           {!porAsignar && <span className={`${chip} ml-1.5 bg-[#FFB547]/[0.13] text-[#FFB547]`}>Por revisar</span>}
         </div>
         <span className="text-xs text-[#B5B5AE]">
-          {porAsignar ? "Llegó sin referencia: pagó con el QR impreso del mostrador u otro cobro de DeUna." : f.detalle.replace(/^Revisión: /, "")}
+          {porAsignar ? (/anulad/.test(f.detalle) ? f.detalle : "Llegó sin referencia: pagó con el QR impreso del mostrador u otro cobro de DeUna.") : f.detalle.replace(/^Revisión: /, "")}
         </span>
         {porAsignar && s && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#56E3A4]/35 bg-[#56E3A4]/[0.06] px-2.5 py-2">
@@ -241,12 +246,17 @@ function FilaBandeja({ f, hoy, admin, seleccionada, onAsignar, onListo }: {
         {motivo && (
           <div className="flex flex-col gap-1.5 rounded-lg border border-[#3A3A36] bg-[#171814] p-2.5">
             <label htmlFor={`motivo-${f.codigo}`} className="text-xs text-[#B5B5AE]">
-              {motivo === "no" ? "¿Por qué no corresponde? (p. ej. pago personal, duplicado, se devolvió)" : "¿Qué se hizo? (p. ej. saldo a favor, se devolvió la diferencia)"}
+              {motivo === "no" ? "¿Por qué no corresponde? (p. ej. pago personal, duplicado, se devolvió)"
+                : motivo === "saldo" ? `Cédula del cliente (vacía = la del pagador${f.cedula ? ` ${f.cedula}` : ""})`
+                : "¿Qué se hizo? (p. ej. saldo a favor, se devolvió la diferencia)"}
             </label>
-            <input id={`motivo-${f.codigo}`} value={texto} onChange={(e) => setTexto(e.target.value)} maxLength={300}
+            <input id={`motivo-${f.codigo}`} value={texto} onChange={(e) => setTexto(e.target.value)} maxLength={motivo === "saldo" ? 20 : 300}
+              inputMode={motivo === "saldo" ? "numeric" : undefined}
               className="h-8 rounded-lg border border-[#3A3A36] bg-[#151613] px-2.5 text-xs text-[#F0F0EC]" />
             <div className="flex gap-2">
-              <button type="button" className={btnMain} disabled={ocupado || texto.trim().length < 3} onClick={() => void guardarMotivo()}>Guardar</button>
+              <button type="button" className={btnMain} disabled={ocupado || (motivo !== "saldo" && texto.trim().length < 3)} onClick={() => void guardarMotivo()}>
+                {motivo === "saldo" ? (ocupado ? "Pasando…" : `Pasar ${usd(f.monto)}`) : "Guardar"}
+              </button>
               <button type="button" className={btn} onClick={() => { setMotivo(null); setTexto(""); }}>Cancelar</button>
             </div>
           </div>
@@ -258,6 +268,7 @@ function FilaBandeja({ f, hoy, admin, seleccionada, onAsignar, onListo }: {
         {porAsignar && <button type="button" className={s ? btn : btnMain} onClick={onAsignar}>{s ? "Buscar otra" : "Buscar orden o pedido"}</button>}
         {!porAsignar && f.destino && <Link href={urlCuenta(f.destino)} className={btn}>Ver {f.cuenta || "la cuenta"}</Link>}
         {admin && !porAsignar && f.conAbono && <button type="button" className={btn} onClick={() => setMotivo("revisado")}>Marcar revisado…</button>}
+        {admin && porAsignar && deUnaReal && <button type="button" className={btn} onClick={() => { setMotivo("saldo"); setTexto(""); }}>Pasar a saldo a favor…</button>}
         {admin && !f.conAbono && <button type="button" className={`${btn} text-[#B5B5AE]`} onClick={() => setMotivo("no")}>No corresponde…</button>}
       </div>
     </div>
