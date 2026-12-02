@@ -18,6 +18,7 @@ import { METODOS_COBRO_NUEVO, etiquetaMetodoPago, requiereNumeroTransaccion } fr
 import { mensajePagosAdicionalesInvalidos } from "@/lib/facturacion/reglas/cobroDocumento";
 import { METODO_SALDO_A_FAVOR } from "@/lib/cobros/metodos";
 import { DeUnaEnCobro } from "@/components/pagos-en-linea/DeUnaEnCobro";
+import { cobrosConSobranteDeUna } from "@/lib/pagos-en-linea/abono-deuna";
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const dinero = (n: number) => `$${round2(n).toFixed(2)}`;
@@ -129,6 +130,8 @@ export function PagosPorMetodo({
   pagos,
   onChange,
   saldoAFavor = 0,
+  sobranteASaldo = false,
+  clienteSaldo = null,
 }: {
   titulo: string;
   total: number;
@@ -140,6 +143,10 @@ export function PagosPorMetodo({
    * ofrece "Saldo a favor" como método; el servidor vuelve a verificar que alcance.
    */
   saldoAFavor?: number;
+  /** Fase 3b-3 DeUna (factura y recibo de mostrador): el sobrante de un pago DeUna pasa a saldo a favor. */
+  sobranteASaldo?: boolean;
+  /** Nombre del cliente con cédula (null = Consumidor Final o sin cliente). */
+  clienteSaldo?: string | null;
 }) {
   const suma = round2(pagos.reduce((s, p) => s + (p.total || 0), 0));
   const falta = round2(total - suma);
@@ -216,9 +223,18 @@ export function PagosPorMetodo({
           </div>
         ))}
       </div>
-      <p className={`mt-2 text-[11px] ${Math.abs(falta) > 0.01 ? "text-[#F0C75E]" : "text-[#6EE7B7]"}`}>
-        {Math.abs(falta) > 0.01 ? (falta > 0 ? `Falta asignar ${dinero(falta)}` : `Sobran ${dinero(-falta)}`) : "✓ Cobro completo"}
-      </p>
+      {(() => {
+        const sob = sobranteASaldo && falta < -0.01 ? cobrosConSobranteDeUna(pagos, total, !!clienteSaldo) : null;
+        if (sob?.sobrante) {
+          return <p className="mt-2 text-[11px] text-[#8DB8FF] animate-[sg-entrada_180ms_ease-out]">✓ Sobran {dinero(sob.sobrante.monto)} del pago DeUna → saldo a favor de {clienteSaldo}</p>;
+        }
+        if (sob?.error) return <p className="mt-2 text-[11px] text-[#F0C75E]">{sob.error}</p>;
+        return (
+          <p className={`mt-2 text-[11px] ${Math.abs(falta) > 0.01 ? "text-[#F0C75E]" : "text-[#6EE7B7]"}`}>
+            {Math.abs(falta) > 0.01 ? (falta > 0 ? `Falta asignar ${dinero(falta)}` : `Sobran ${dinero(-falta)}`) : "✓ Cobro completo"}
+          </p>
+        );
+      })()}
     </div>
   );
 }

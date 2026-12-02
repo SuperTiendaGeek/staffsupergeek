@@ -27,6 +27,8 @@ import { validarEmisionDesdeOrigen } from "@/lib/facturacion/gancho/cobroOrigen"
 import { verificarSaldoParaDocumento } from "@/lib/saldo-favor/servidor";
 import { montoSaldoEnPagos } from "@/lib/saldo-favor/reglas";
 import { tomarPagosDeUna, type CobroDocumento } from "@/lib/pagos-en-linea/deuna-documento";
+import { cobrosConSobranteDeUna } from "@/lib/pagos-en-linea/abono-deuna";
+import { generarSaldoPorPagoDeUna } from "@/lib/saldo-favor/servidor";
 import { getFacturacionConfig } from "@/lib/facturacion/config";
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
@@ -109,13 +111,22 @@ export async function POST(request: Request) {
   // reserva, diferencia de un reemplazo) trae su MÉTODO, que dice a qué
   // cuenta entra el dinero; el código SRI se deduce aquí del método. Antes la
   // pantalla mandaba el código "20" y el ingreso quedaba sin cuenta.
+  // Fase 3b-3 DeUna: sobrante de un pago DeUna → saldo a favor del cliente.
+  let sobranteDeUna: { monto: number; numero: string } | null = null;
   if (!desdeCuenta) {
+    const conCedula = !!body.clienteRecordId && body.identificacionComprador.trim() !== "9999999999999";
+    const sob = cobrosConSobranteDeUna(body.pagos, body.importeTotal, conCedula);
+    if (sob.error) return NextResponse.json({ success: false, error: sob.error }, { status: 400 });
+    const originales = body.pagos.map((p) => ({ metodoPago: p.metodoPago, total: p.total, referencia: p.referencia }));
+    sobranteDeUna = sob.sobrante;
+    body.pagos = sob.pagos;
     const cobros = normalizarCobrosNuevos(body.pagos);
     if (cobros.error) {
       return NextResponse.json({ success: false, error: cobros.error }, { status: 400 });
     }
     body.pagos = cobros.pagos;
-    cobrosNuevos = cobros.pagos.map((p) => ({ metodoPago: p.metodoPago, total: p.total, referencia: p.referencia }));
+    // Se toma el pago DeUna COMPLETO (con su sobrante).
+    cobrosNuevos = originales;
     // Auditoría ops, punto 13B-2: lo que se paga con saldo a favor (15) tiene
     // que existir en el saldo del cliente. Antes la compensación se aceptaba
     // sin mirar y el crédito se descontaba desde la pantalla, si acaso.
@@ -324,8 +335,16 @@ export async function POST(request: Request) {
 
   try {
     const resultado = await emitirFactura({ ...body, vendedor: session.user.nombre });
-    if (emisionConsumeBorrador(resultado.estado)) await tomaDeUna.confirmar(`Factura ${resultado.numeroFactura || resultado.recordId}`);
-    else await tomaDeUna.liberar();
+    if (emisionConsumeBorrador(resultado.estado)) {
+      const etiqueta = `Factura ${resultado.numeroFactura || resultado.recordId}`;
+      await tomaDeUna.confirmar(etiqueta);
+      if (sobranteDeUna && body.clienteRecordId && getFacturacionConfig().ambiente === "2") {
+        await generarSaldoPorPagoDeUna({
+          clienteId: body.clienteRecordId, monto: sobranteDeUna.monto, numero: sobranteDeUna.numero,
+          pago: etiqueta, registradoPor: session.user.nombre || session.user.email || "Portal",
+        }).catch((e) => console.error("[/api/facturacion/emitir POST] sobrante DeUna → saldo a favor:", e));
+      }
+    } else await tomaDeUna.liberar();
 
     if (borradorOrigenId && emisionConsumeBorrador(resultado.estado)) {
       try {

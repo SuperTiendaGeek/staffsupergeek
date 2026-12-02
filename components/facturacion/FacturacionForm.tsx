@@ -1,6 +1,6 @@
 "use client";
 
-import { montoFijoDeUna } from "@/lib/pagos-en-linea/abono-deuna";
+import { cobrosConSobranteDeUna, montoFijoDeUna } from "@/lib/pagos-en-linea/abono-deuna";
 import { useSaldoAFavorCliente } from "@/lib/saldo-favor/useSaldoAFavor";
 import { precioYDescuentoFinal } from "@/lib/facturacion/gancho/prefill";
 import { Fragment, useEffect, useRef, useState } from "react";
@@ -874,7 +874,11 @@ export function FacturacionForm({
         ? null
         : pagosReemplazo
         ? pagosReemplazo.filter((p) => p.formaPago !== "15").map((p) => mensajeCobroInvalido(p)).find(Boolean) ?? null
-        : mensajeCobrosInvalidos(pagosMostrador, totales.importeTotal, "la venta", { permitirSaldoAFavor: true });
+        : (() => {
+            // Fase 3b-3: el sobrante de un pago DeUna pasa a saldo a favor (cliente con cédula).
+            const sob = cobrosConSobranteDeUna(pagosMostrador, totales.importeTotal, modoCliente !== "consumidor" && !!cliente.airtableId);
+            return sob.error ?? mensajeCobrosInvalidos(sob.pagos, totales.importeTotal, "la venta", { permitirSaldoAFavor: true });
+          })();
       if (errCobro) { setErrGlobal(errCobro); return; }
     }
 
@@ -1374,6 +1378,8 @@ export function FacturacionForm({
                     pagos={pagosMostrador}
                     onChange={setPagosMostrador}
                     saldoAFavor={saldoAFavorCliente}
+                    sobranteASaldo
+                    clienteSaldo={modoCliente !== "consumidor" && cliente.airtableId ? cliente.razonSocial : null}
                   />
                 )}
               </>

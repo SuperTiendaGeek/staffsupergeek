@@ -1,5 +1,5 @@
 /** Fase 2 DeUna — un pago DeUna = un solo abono también al registrarlo a mano. Ejecutar: npm test pagos-en-linea */
-import { decidirAbonoDeUna, decidirPagoDeUnaEnDocumento, numeroRepetido, montoFijoDeUna, accionAnulacionDeUna, esNumeroDeUna, normalizarNumeroDeUna, puedeRegistrarDeUna, type PagoRecibidoDeUna } from "../abono-deuna";
+import { decidirAbonoDeUna, decidirPagoDeUnaEnDocumento, numeroRepetido, montoFijoDeUna, accionAnulacionDeUna, cobrosConSobranteDeUna, esNumeroDeUna, normalizarNumeroDeUna, puedeRegistrarDeUna, type PagoRecibidoDeUna } from "../abono-deuna";
 import { registrarUnaVez, type AlmacenReservas, type Reserva } from "../una-vez";
 
 let fallos = 0;
@@ -92,6 +92,23 @@ const pausa = (ms: number) => new Promise((r) => setTimeout(r, ms));
   assert(accionAnulacionDeUna({ metodo: "DeUna", transaccionId: N, estado: "Pendiente" }) === "liberar", "anular: pago DeUna sin acreditar → vuelve a «Por asignar» y su ingreso se anula");
   assert(accionAnulacionDeUna({ metodo: "DeUna", transaccionId: N, estado: "Acreditado" }) === "revision", "anular: pago DeUna ya acreditado → reverso de siempre y «En revisión»");
   assert(accionAnulacionDeUna({ metodo: "Efectivo", transaccionId: "", estado: "Confirmado" }) === "ignorar" && accionAnulacionDeUna({ metodo: "DeUna", transaccionId: "48671223", estado: "Pendiente" }) === "ignorar", "anular: otro método o número antiguo → reverso de siempre");
+
+  // Fase 3b-3: sobrante de un pago DeUna → saldo a favor (factura y recibo de mostrador).
+  {
+    const deuna50 = { metodoPago: "DeUna", total: 50, referencia: N };
+    const a = cobrosConSobranteDeUna([deuna50], 48, true);
+    assert(!a.error && a.sobrante?.monto === 2 && a.sobrante.numero === N && a.pagos[0].total === 48, "venta $48, pagó $50 por DeUna → documento cobra $48 y $2 a saldo a favor");
+    const b = cobrosConSobranteDeUna([deuna50], 48, false);
+    assert(!!b.error && b.error.includes("cédula") && !b.sobrante, "Consumidor Final → no se emite: elige el cliente con cédula");
+    const c = cobrosConSobranteDeUna([{ metodoPago: "Efectivo", total: 20, referencia: "" }, deuna50], 60, true);
+    assert(!c.error && c.sobrante?.monto === 10 && c.pagos[1].total === 40 && c.pagos[0].total === 20, "efectivo $20 + DeUna $50 para $60 → DeUna $40 y $10 a saldo a favor");
+    const d = cobrosConSobranteDeUna([{ metodoPago: "Efectivo", total: 60, referencia: "" }], 48, true);
+    assert(!d.sobrante && !d.error && d.pagos[0].total === 60, "sobra efectivo → no es DeUna: lo rechaza el cuadre de siempre");
+    const e = cobrosConSobranteDeUna([deuna50], 50, true);
+    assert(!e.sobrante && !e.error, "sin sobrante → nada cambia");
+    const f = cobrosConSobranteDeUna([{ metodoPago: "Efectivo", total: 48, referencia: "" }, { metodoPago: "DeUna", total: 5, referencia: N }], 48, true);
+    assert(f.pagos.length === 1 && f.sobrante?.monto === 5, "todo el pago DeUna sobra → la línea DeUna sale del documento y los $5 van a saldo a favor");
+  }
 
   if (fallos) { console.error(`\n${fallos} fallo(s)`); process.exit(1); }
   console.log("\nTodo bien.");
