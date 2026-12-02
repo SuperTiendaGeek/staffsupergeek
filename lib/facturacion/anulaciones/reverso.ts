@@ -21,6 +21,7 @@ import { crearMovimiento, fetchMovimientoById } from "@/lib/finanzas/movimientos
 import { camposRetornoItem } from "@/lib/shipping-v2/devoluciones";
 import { kardexDocumento, type LineaDocumentoKardex } from "@/lib/shipping-v2/kardex-registro";
 import type { EstadoMovimiento, Movimiento } from "@/types/finanzas";
+import { liberarPagoDeUnaPorAnulacion } from "@/lib/pagos-en-linea/deuna-anulacion";
 
 const SHIPPING_ITEMS_TABLE = "Shipping Items";
 const PRODUCTOS_DIGITALES_TABLE = "Productos Digitales";
@@ -310,6 +311,12 @@ export async function revertirContableFacturaAnulada(input: {
   for (const movimiento of ingresos) {
     try {
       if (await yaTieneDevolucionActiva(movimiento)) continue;
+      // Fase 3b DeUna: el pago vuelve a «Por asignar» y su ingreso se anula (sin egreso).
+      if (await liberarPagoDeUnaPorAnulacion(movimiento, `Factura ${input.numeroFactura}`)) {
+        movimientosRevertidos++;
+        totalRevertido += movimiento.monto;
+        continue;
+      }
       await crearMovimiento(
         {
           tipo: "Egreso", origen: "Facturación", categoria: "Devolución",

@@ -144,3 +144,14 @@ export function decidirPagoDeUnaEnDocumento(input: {
 export function montoFijoDeUna(p: { metodoPago: string; referencia: string; deunaManual?: boolean }): boolean {
   return p.metodoPago === "DeUna" && !p.deunaManual && !!p.referencia.trim();
 }
+
+/**
+ * Fase 3b: qué hacer con un ingreso de un documento anulado.
+ * "liberar" = pago DeUna aún sin acreditar → su ingreso se anula y el pago vuelve a «Por asignar».
+ * "revision" = ya acreditado → reverso de siempre y el pago queda «En revisión».
+ * "ignorar" = no es un pago DeUna → reverso de siempre.
+ */
+export function accionAnulacionDeUna(mov: { metodo?: string; transaccionId?: string; estado: string }): "liberar" | "revision" | "ignorar" {
+  if (mov.metodo !== "DeUna" || !NUMERO_DEUNA_REGEX.test(normalizarNumeroDeUna(mov.transaccionId))) return "ignorar";
+  return mov.estado === "Pendiente" ? "liberar" : "revision";
+}
