@@ -26,11 +26,14 @@ export async function liberarPagoDeUnaPorAnulacion(mov: Movimiento, documento: s
   const numero = normalizarNumeroDeUna(mov.transaccionId);
   const intento = (await intentosPorAutorizacion(numero)).find((i) => i.ambiente !== "Prueba") ?? null;
 
-  if (accion === "revision") {
+  // Dejó sobrante como saldo a favor (el ingreso es menor que el pago): lo decide un Administrador.
+  if (accion === "revision" || (intento && Math.abs(intento.monto - mov.monto) > 0.009)) {
     if (intento) {
       await actualizarIntento(intento.id, {
         estado: "En revisión",
-        detalle: `${documento} anulado después de acreditar el pago: se registró su reverso en Finanzas; revisa qué hacer con el pago.`,
+        detalle: accion === "revision"
+          ? `${documento} anulado después de acreditar el pago: se registró su reverso en Finanzas; revisa qué hacer con el pago.`
+          : `${documento} anulado; parte del pago quedó como saldo a favor: se registró su reverso en Finanzas; revisa qué hacer con el pago.`,
       }).catch((e) => console.error("[pagos en línea] anulación (acreditado):", documento, e));
     }
     return false;

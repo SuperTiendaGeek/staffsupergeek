@@ -18,6 +18,8 @@ import { verificarArticulosEntregables, mensajeNoEntregables } from "@/lib/factu
 import { mensajePrecioShippingItemInvalido } from "@/lib/facturacion/reglas/preciosShippingItems";
 import { getFacturacionConfig }      from "@/lib/facturacion/config";
 import { tomarPagosDeUna } from "@/lib/pagos-en-linea/deuna-documento";
+import { cobrosConSobranteDeUna } from "@/lib/pagos-en-linea/abono-deuna";
+import { generarSaldoPorPagoDeUna } from "@/lib/saldo-favor/servidor";
 import { ahoraEnEcuador }            from "@/lib/facturacion/fechaEcuador";
 import type { CrearReciboInput }     from "@/lib/facturacion/recibos/types";
 import type { DetalleFactura }       from "@/lib/facturacion/types/factura";
@@ -66,9 +68,18 @@ export async function POST(request: Request) {
   // qué cuenta entra el dinero) y suman el total; el código SRI de "Forma de
   // Pago" se deduce aquí. Antes la pantalla mandaba "20" y el ingreso quedaba
   // sin cuenta.
+  // Fase 3b-3 DeUna: el pago DeUna completo (para tomarlo) y su sobrante (→ saldo a favor).
+  let cobrosDeUna: Array<{ metodoPago?: string; total: number; referencia?: string }> = [];
+  let sobranteDeUna: { monto: number; numero: string } | null = null;
   if (!body.origen) {
     const totalMostrador = totalRecibo(body.lineas);
-    const pagosMostrador = Array.isArray(body.pagos) ? body.pagos : [];
+    const pagosOriginales = Array.isArray(body.pagos) ? body.pagos : [];
+    const conCedula = !!body.cliente?.airtableId && (body.cliente.identificacion ?? "").trim() !== "9999999999999";
+    const sob = cobrosConSobranteDeUna(pagosOriginales, totalMostrador, conCedula);
+    if (sob.error) return NextResponse.json({ success: false, error: sob.error }, { status: 400 });
+    cobrosDeUna = pagosOriginales;
+    sobranteDeUna = sob.sobrante;
+    const pagosMostrador = sob.pagos;
     const errCobro = mensajeCobrosInvalidos(pagosMostrador, totalMostrador, "el recibo", { permitirSaldoAFavor: true });
     if (errCobro) return NextResponse.json({ success: false, error: errCobro }, { status: 400 });
     const cobros = normalizarCobrosNuevos(pagosMostrador);
@@ -180,7 +191,7 @@ export async function POST(request: Request) {
   // Fase 3a DeUna: mostrador = sus cobros; con origen = solo la venta adicional.
   const tomaDeUna = await tomarPagosDeUna({
     rol: session.user.rol, usuario: session.user.nombre || session.user.email || "Portal",
-    cobros: body.origen ? body.pagosAdicionales ?? [] : body.pagos ?? [],
+    cobros: body.origen ? body.pagosAdicionales ?? [] : cobrosDeUna,
     produccion: getFacturacionConfig().ambiente === "2",
   });
   if (!tomaDeUna.ok) return NextResponse.json({ success: false, error: tomaDeUna.error }, { status: tomaDeUna.status });
@@ -192,6 +203,12 @@ export async function POST(request: Request) {
     const { recordId, numero, total } = creado;
     await tomaDeUna.confirmar(`Recibo ${numero}`);
     const cfg = getFacturacionConfig();
+    if (sobranteDeUna && body.cliente.airtableId && cfg.ambiente === "2") {
+      await generarSaldoPorPagoDeUna({
+        clienteId: body.cliente.airtableId, monto: sobranteDeUna.monto, numero: sobranteDeUna.numero,
+        pago: `Recibo ${numero}`, registradoPor: session.user.nombre || session.user.email || "Portal",
+      }).catch((e) => console.error("[recibos POST] sobrante DeUna → saldo a favor:", e));
+    }
 
     // PDF best-effort.
     try {

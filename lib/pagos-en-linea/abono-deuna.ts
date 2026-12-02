@@ -155,3 +155,36 @@ export function accionAnulacionDeUna(mov: { metodo?: string; transaccionId?: str
   if (mov.metodo !== "DeUna" || !NUMERO_DEUNA_REGEX.test(normalizarNumeroDeUna(mov.transaccionId))) return "ignorar";
   return mov.estado === "Pendiente" ? "liberar" : "revision";
 }
+
+// ─── Fase 3b-3 (dueño, 2-dic-2026): sobrante de un pago DeUna → saldo a favor ─
+// Factura y recibo de mostrador. Ej.: la venta es $48 y el cliente pagó $50
+// por el QR impreso: el documento cobra $48 con DeUna y los $2 pasan a su
+// saldo a favor (exige cliente con cédula, no Consumidor Final).
+
+type CobroLinea = { metodoPago?: string | null; total: number; referencia?: string | null };
+const r2c = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+export function cobrosConSobranteDeUna<T extends CobroLinea>(pagos: readonly T[], total: number, clienteConCedula: boolean): {
+  /** Los pagos que van al documento (la línea DeUna recortada en el sobrante). */
+  pagos: T[];
+  sobrante: { monto: number; numero: string } | null;
+  error: string | null;
+} {
+  const lista = [...pagos];
+  const exceso = r2c(lista.reduce((s, p) => s + (p.total || 0), 0) - total);
+  if (exceso <= 0.009) return { pagos: lista, sobrante: null, error: null };
+  // La última línea DeUna con número de 12 dígitos que alcance a cubrir el sobrante.
+  let k = -1;
+  for (let i = lista.length - 1; i >= 0; i--) {
+    const p = lista[i];
+    if (p.metodoPago === "DeUna" && NUMERO_DEUNA_REGEX.test(normalizarNumeroDeUna(p.referencia)) && p.total >= exceso - 0.009) { k = i; break; }
+  }
+  if (k < 0) return { pagos: lista, sobrante: null, error: null }; // no es un sobrante DeUna: lo valida el cuadre de siempre
+  if (!clienteConCedula) {
+    return { pagos: lista, sobrante: null, error: `Sobran ${usd(exceso)} del pago DeUna: elige el cliente (con cédula) para dejarlos como saldo a favor.` };
+  }
+  const linea = lista[k];
+  const resto = r2c(linea.total - exceso);
+  const recortados = resto > 0.009 ? lista.map((p, i) => (i === k ? { ...p, total: resto } : p)) : lista.filter((_, i) => i !== k);
+  return { pagos: recortados, sobrante: { monto: exceso, numero: normalizarNumeroDeUna(linea.referencia) }, error: null };
+}

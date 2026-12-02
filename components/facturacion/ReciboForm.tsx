@@ -5,7 +5,7 @@
 // Dedicado; reutiliza los endpoints de clientes/productos, sin tocar el
 // formulario de facturas de producción.
 
-import { montoFijoDeUna } from "@/lib/pagos-en-linea/abono-deuna";
+import { cobrosConSobranteDeUna, montoFijoDeUna } from "@/lib/pagos-en-linea/abono-deuna";
 import { useSaldoAFavorCliente } from "@/lib/saldo-favor/useSaldoAFavor";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { AvisoNovedadVenta, cerrarNovedadesVendidas, hayAvisoPendiente, type EstadoAvisoNovedad } from "@/components/shipping-v2/novedades/AvisoNovedadVenta";
@@ -126,7 +126,9 @@ export function ReciboForm({ prefactura, origen, bannerOrigen, saldoPorCobrar }:
     const errPrecioShipping = mensajePrecioShippingItemInvalido(lineas);
     if (errPrecioShipping) { setError(errPrecioShipping); return; }
     if (!origen) {
-      const errCobro = mensajeCobrosInvalidos(pagosMostrador, total, "el recibo", { permitirSaldoAFavor: true });
+      // Fase 3b-3: el sobrante de un pago DeUna pasa a saldo a favor (cliente con cédula).
+      const sob = cobrosConSobranteDeUna(pagosMostrador, total, !cliente.esConsumidorFinal && !!cliente.airtableId);
+      const errCobro = sob.error ?? mensajeCobrosInvalidos(sob.pagos, total, "el recibo", { permitirSaldoAFavor: true });
       if (errCobro) { setError(errCobro); return; }
     }
     if (origen) {
@@ -270,7 +272,8 @@ export function ReciboForm({ prefactura, origen, bannerOrigen, saldoPorCobrar }:
         )}
         {origen
           ? <PagosVentaAdicional total={totalAdicional} pagos={pagosAdicionales} onChange={setPagosAdicionales} saldoAFavor={saldoAFavorCliente} />
-          : <PagosPorMetodo titulo="Cobro" total={total} pagos={pagosMostrador} onChange={setPagosMostrador} saldoAFavor={saldoAFavorCliente} />}
+          : <PagosPorMetodo titulo="Cobro" total={total} pagos={pagosMostrador} onChange={setPagosMostrador} saldoAFavor={saldoAFavorCliente}
+              sobranteASaldo clienteSaldo={!cliente.esConsumidorFinal && cliente.airtableId ? cliente.razonSocial : null} />}
 
         <div className="flex justify-end mt-4">
           <table className="text-sm">
