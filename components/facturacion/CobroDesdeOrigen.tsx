@@ -17,13 +17,14 @@ import { RegistrarAbonoModal } from "@/components/operaciones/RegistrarAbonoModa
 import { METODOS_COBRO_NUEVO, etiquetaMetodoPago, requiereNumeroTransaccion } from "@/types/abonos";
 import { mensajePagosAdicionalesInvalidos } from "@/lib/facturacion/reglas/cobroDocumento";
 import { METODO_SALDO_A_FAVOR } from "@/lib/cobros/metodos";
+import { DeUnaEnCobro } from "@/components/pagos-en-linea/DeUnaEnCobro";
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const dinero = (n: number) => `$${round2(n).toFixed(2)}`;
 
 export type OrigenCuenta = { tipo: "orden" | "operacion"; recordId: string };
 
-export type PagoAdicionalForm = { _id: string; metodoPago: string; total: number; referencia: string };
+export type PagoAdicionalForm = { _id: string; metodoPago: string; total: number; referencia: string; /** Fase 3a: n.º DeUna escrito a mano (excepción). */ deunaManual?: boolean };
 
 export function nuevoPagoAdicional(total = 0): PagoAdicionalForm {
   return { _id: crypto.randomUUID(), metodoPago: "Efectivo", total: round2(total), referencia: "" };
@@ -167,7 +168,9 @@ export function PagosPorMetodo({
                   const metodo = e.target.value;
                   if (metodo === METODO_SALDO_A_FAVOR) {
                     // Propone lo que alcanza: el saldo o lo que falta de esta fila.
-                    actualizar(p._id, { metodoPago: metodo, referencia: "", total: round2(Math.min(saldoAFavor, p.total || total)) });
+                    actualizar(p._id, { metodoPago: metodo, referencia: "", total: round2(Math.min(saldoAFavor, p.total || total)), deunaManual: false });
+                  } else if (metodo === "DeUna" || p.metodoPago === "DeUna") {
+                    actualizar(p._id, { metodoPago: metodo, referencia: "", deunaManual: false });
                   } else actualizar(p._id, { metodoPago: metodo });
                 }}
                 className="flex-1 rounded bg-[#252622] border border-[#3A3A36] px-2 py-1 text-xs text-[#F5F5F5]"
@@ -185,18 +188,28 @@ export function PagosPorMetodo({
                 step="0.01"
                 value={p.total}
                 onChange={(e) => actualizar(p._id, { total: parseFloat(e.target.value) || 0 })}
-                className="w-24 rounded bg-[#252622] border border-[#3A3A36] px-2 py-1 text-right text-xs text-[#F5F5F5]"
+                readOnly={p.metodoPago === "DeUna" && !p.deunaManual && !!p.referencia}
+                title={p.metodoPago === "DeUna" && !p.deunaManual && !!p.referencia ? "Monto del pago DeUna elegido" : undefined}
+                className="w-24 rounded bg-[#252622] border border-[#3A3A36] px-2 py-1 text-right text-xs text-[#F5F5F5] read-only:text-[#A7A7A7]"
               />
               {pagos.length > 1 && (
                 <button type="button" onClick={() => onChange(pagos.filter((x) => x._id !== p._id))} className="text-xs text-[#666] hover:text-red-400">✕</button>
               )}
             </div>
-            {p.metodoPago !== METODO_SALDO_A_FAVOR && (
+            {p.metodoPago === "DeUna" && (
+              <DeUnaEnCobro
+                referencia={p.referencia}
+                manual={!!p.deunaManual}
+                onManual={(m) => actualizar(p._id, { deunaManual: m, referencia: "" })}
+                onElegir={(x) => actualizar(p._id, x ? { referencia: x.referencia, total: round2(x.monto) } : { referencia: "" })}
+              />
+            )}
+            {p.metodoPago !== METODO_SALDO_A_FAVOR && (p.metodoPago !== "DeUna" || p.deunaManual) && (
               <input
                 type="text"
                 value={p.referencia}
                 onChange={(e) => actualizar(p._id, { referencia: e.target.value })}
-                placeholder={requiereNumeroTransaccion(p.metodoPago) ? "N° de transacción *" : "N° de transacción"}
+                placeholder={p.metodoPago === "DeUna" ? "N.º DeUna (12 dígitos) *" : requiereNumeroTransaccion(p.metodoPago) ? "N° de transacción *" : "N° de transacción"}
                 className="w-full rounded bg-[#252622] border border-[#3A3A36] px-2 py-1 text-xs text-[#F5F5F5]"
               />
             )}

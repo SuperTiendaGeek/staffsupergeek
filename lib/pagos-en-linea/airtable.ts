@@ -41,6 +41,8 @@ const F = {
   identificacion: "Identificación del pagador",
   asignadoPor: "Asignado por",
   asignadoEn: "Asignado en",
+  // Fase 3 (2-dic): documento donde se cobró (factura, recibo o reserva).
+  documento: "Documento",
 } as const;
 
 // Campos inversos (creados por Airtable al enlazar). Se leen por ID: si
@@ -80,6 +82,7 @@ export type IntentoRegistro = {
   identificacion: string;
   asignadoPor: string;
   asignadoEn: string;
+  documento: string;
 };
 
 const nombre = (v: unknown) => (v && typeof v === "object" && "name" in v ? String((v as { name: unknown }).name ?? "") : cleanString(v));
@@ -117,6 +120,7 @@ function mapear(r: AirtableRecord): IntentoRegistro {
     identificacion: cleanString(f[F.identificacion]),
     asignadoPor: cleanString(f[F.asignadoPor]),
     asignadoEn: cleanString(f[F.asignadoEn]),
+    documento: cleanString(f[F.documento]),
   };
 }
 
@@ -195,6 +199,7 @@ export type CambiosIntento = Partial<{
   ordenId: string;
   asignadoPor: string;
   asignadoEn: string;
+  documento: string;
 }>;
 
 export async function actualizarIntento(id: string, c: CambiosIntento): Promise<IntentoRegistro> {
@@ -217,6 +222,7 @@ export async function actualizarIntento(id: string, c: CambiosIntento): Promise<
     [F.orden]: c.ordenId ? [c.ordenId] : undefined,
     [F.asignadoPor]: c.asignadoPor,
     [F.asignadoEn]: c.asignadoEn,
+    [F.documento]: c.documento,
   });
   // Tarifa 0 (saldo PayPhone) es un valor válido: compactFields no lo quita.
   const res = await airtableMutation<AirtableMutationResponse>(tableUrl(T_PAGOS), {

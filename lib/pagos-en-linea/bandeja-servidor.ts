@@ -26,8 +26,9 @@ import {
   type Candidato, type CandidatoSugerido, type CierrePasarela, type FilaPago, type MovimientoCierre, type Periodo, type ResumenBandeja,
 } from "./bandeja";
 import { identificacionCorta } from "./deuna-reglas";
-import { tarifaYNeto, type Pasarela } from "./reglas";
+import { tarifaYNeto, type Ambiente, type Pasarela } from "./reglas";
 import { abonosDeTransaccion } from "./servidor";
+import { documentoDelPago } from "./deuna-uso";
 import { configPasarela } from "./config";
 
 // ─── Quién la usa ───────────────────────────────────────────────────────────
@@ -140,6 +141,11 @@ async function pendientesConSugerencia(intentos: IntentoRegistro[], finanzas: Ma
         await actualizarIntento(i.id, { estado: "Aplicado", abonoId: manual.id, detalle: "Ya estaba registrado a mano (mismo N.º de transferencia)." }).catch(() => undefined);
         continue;
       }
+      const documento = i.ambiente === "Prueba" ? null : await documentoDelPago(i.autorizacion);
+      if (documento) {
+        await actualizarIntento(i.id, { estado: "Aplicado", documento, detalle: `Ya estaba cobrado en ${documento}.` }).catch(() => undefined);
+        continue;
+      }
     }
     let sugerencia: CandidatoSugerido | null = null;
     if (i.estado === "Por asignar" && i.identificacion) {
@@ -237,7 +243,7 @@ export async function buscarCuentas(q: string, pago?: { monto: number; identific
 
 // ─── 12b: "Registrar pago" con DeUna ────────────────────────────────────────
 
-export type PagoDeUnaReciente = { codigo: string; monto: number; pagador: string; cedula: string; referencia: string; pagadoEn: string };
+export type PagoDeUnaReciente = { codigo: string; monto: number; pagador: string; cedula: string; referencia: string; pagadoEn: string; ambiente: Ambiente };
 
 /** Pagos DeUna sin asignar de las últimas 2 horas (el empleado elige el suyo). */
 export async function deUnaRecientes(): Promise<PagoDeUnaReciente[]> {
@@ -246,11 +252,14 @@ export async function deUnaRecientes(): Promise<PagoDeUnaReciente[]> {
   const libres: IntentoRegistro[] = [];
   for (const i of lista) {
     const manual = i.autorizacion ? (await abonosDeTransaccion(i.autorizacion, "DeUna").catch(() => []))[0] : null;
-    if (manual) await actualizarIntento(i.id, { estado: "Aplicado", abonoId: manual.id, detalle: "Ya estaba registrado a mano (mismo N.º de transferencia)." }).catch(() => undefined);
-    else libres.push(i);
+    if (manual) { await actualizarIntento(i.id, { estado: "Aplicado", abonoId: manual.id, detalle: "Ya estaba registrado a mano (mismo N.º de transferencia)." }).catch(() => undefined); continue; }
+    // Fase 3: ya se cobró en una factura, recibo o reserva.
+    const documento = i.ambiente === "Prueba" ? null : await documentoDelPago(i.autorizacion);
+    if (documento) { await actualizarIntento(i.id, { estado: "Aplicado", documento, detalle: `Ya estaba cobrado en ${documento}.` }).catch(() => undefined); continue; }
+    libres.push(i);
   }
   return libres.map((i) => ({
-    codigo: i.codigo, monto: i.monto, pagador: i.pagador, cedula: identificacionCorta(i.identificacion), referencia: i.autorizacion, pagadoEn: i.confirmadoEn || i.creado,
+    codigo: i.codigo, monto: i.monto, pagador: i.pagador, cedula: identificacionCorta(i.identificacion), referencia: i.autorizacion, pagadoEn: i.confirmadoEn || i.creado, ambiente: i.ambiente,
   }));
 }
 

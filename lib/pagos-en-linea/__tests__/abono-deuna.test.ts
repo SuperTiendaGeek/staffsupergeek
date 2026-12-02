@@ -1,5 +1,5 @@
 /** Fase 2 DeUna — un pago DeUna = un solo abono también al registrarlo a mano. Ejecutar: npm test pagos-en-linea */
-import { decidirAbonoDeUna, esNumeroDeUna, normalizarNumeroDeUna, puedeRegistrarDeUna, type PagoRecibidoDeUna } from "../abono-deuna";
+import { decidirAbonoDeUna, decidirPagoDeUnaEnDocumento, numeroRepetido, esNumeroDeUna, normalizarNumeroDeUna, puedeRegistrarDeUna, type PagoRecibidoDeUna } from "../abono-deuna";
 import { registrarUnaVez, type AlmacenReservas, type Reserva } from "../una-vez";
 
 let fallos = 0;
@@ -66,6 +66,22 @@ const pausa = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const rs = await Promise.all([pantalla("OR000600"), pantalla("OR000601"), pantalla("OP-2026-000200")]);
   const nuevos = rs.filter((r) => r.tipo === "registrado" && r.nuevo).length;
   assert(abonos.length === 1 && nuevos === 1, "3 pantallas eligen el mismo pago a la vez → 1 solo abono; las otras reciben «ya registrado»/«ocupado»");
+
+  // ─── Fase 3: documentos (factura, recibo, venta adicional, reserva) ───
+  const doc = { rol: "Staff", numero: N, monto: 20, pagos: [libre], abonos: [], documento: null };
+  const d1 = decidirPagoDeUnaEnDocumento(doc);
+  assert(d1.ok && d1.tomar?.codigo === "PL-000020", "documento: pago por asignar con el mismo monto → se toma");
+  const d2 = decidirPagoDeUnaEnDocumento({ ...doc, documento: "Factura 001-002-000000680" });
+  assert(!d2.ok && d2.status === 409 && d2.error.includes("Factura 001-002-000000680"), "documento: pago ya usado en otra factura → rechazado, dice cuál");
+  const d3 = decidirPagoDeUnaEnDocumento({ ...doc, monto: 18 });
+  assert(!d3.ok && d3.error.includes("sobrante"), "documento: el pago es mayor que lo cobrado → rechazado (saldo a favor llega en 3b)");
+  const d4 = decidirPagoDeUnaEnDocumento({ ...doc, monto: 25 });
+  assert(!d4.ok && d4.error.includes("el resto con otro método"), "documento: el pago es menor → cobra ese monto y el resto con otro método");
+  assert(!decidirPagoDeUnaEnDocumento({ ...doc, abonos: [{ idAbono: 387 }] }).ok, "documento: pago ya registrado como abono → rechazado");
+  assert(!decidirPagoDeUnaEnDocumento({ ...doc, rol: "Técnico" }).ok, "documento: técnico → no");
+  assert(!decidirPagoDeUnaEnDocumento({ ...doc, pagos: [{ ...libre, ambiente: "Prueba" }] }).ok, "documento: pago de QA → no se usa en documentos reales");
+  assert(decidirPagoDeUnaEnDocumento({ ...doc, pagos: [] }).ok, "documento: aviso aún no llegó (Staff escribe el número) → se acepta");
+  assert(numeroRepetido([{ numero: N, monto: 1 }, { numero: "2944 1353 9315", monto: 2 }]) === N && numeroRepetido([{ numero: N, monto: 1 }]) === null, "el mismo pago dos veces en un documento → detectado");
 
   if (fallos) { console.error(`\n${fallos} fallo(s)`); process.exit(1); }
   console.log("\nTodo bien.");

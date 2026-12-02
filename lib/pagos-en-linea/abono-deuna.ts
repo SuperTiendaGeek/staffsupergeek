@@ -95,3 +95,43 @@ export function decidirAbonoDeUna(input: {
   }
   return { ok: true, numero, tomar: pago, ambiente };
 }
+
+// ─── Fase 3 (dueño, 2-dic-2026): DeUna en documentos ─────────────────────────
+// Factura y recibo de mostrador, venta adicional y reservas: mismas reglas que
+// «Registrar pago». El monto de la línea DeUna = el del pago (el sobrante a
+// saldo a favor llega en la fase 3b). Un pago ya usado en otro documento
+// (reserva "hecho" con doc:<documento>) no se vuelve a usar.
+
+export type LineaDeUnaDocumento = { numero: string; monto: number };
+
+/** Mismo número dos veces en un documento → error (pura). */
+export function numeroRepetido(lineas: LineaDeUnaDocumento[]): string | null {
+  const vistos = new Set<string>();
+  for (const l of lineas) {
+    const n = normalizarNumeroDeUna(l.numero);
+    if (vistos.has(n)) return n;
+    vistos.add(n);
+  }
+  return null;
+}
+
+export function decidirPagoDeUnaEnDocumento(input: {
+  rol: string | undefined;
+  numero: string;
+  monto: number;
+  pagos: PagoRecibidoDeUna[];
+  abonos: Array<{ idAbono: number }>;
+  /** Documento que ya usó este pago (o null). */
+  documento: string | null;
+}): DecisionAbonoDeUna {
+  if (input.documento && puedeRegistrarDeUna(input.rol) && NUMERO_DEUNA_REGEX.test(normalizarNumeroDeUna(input.numero))) {
+    return { ok: false, status: 409, error: `Ese pago DeUna ya es de ${input.documento}. No se puede usar dos veces.` };
+  }
+  const pago = input.pagos[0];
+  if (pago && pago.estado === "Por asignar" && Math.abs(pago.monto - input.monto) > 0.009 && puedeRegistrarDeUna(input.rol) && !input.abonos.length) {
+    return { ok: false, status: 409, error: pago.monto > input.monto
+      ? `Ese pago DeUna es de ${usd(pago.monto)}: cobra ese monto con DeUna (el sobrante a saldo a favor aún no está disponible).`
+      : `Ese pago DeUna es de ${usd(pago.monto)}: cobra ${usd(pago.monto)} con DeUna y el resto con otro método.` };
+  }
+  return decidirAbonoDeUna({ ...input, esPrueba: false });
+}

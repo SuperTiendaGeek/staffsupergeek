@@ -6,6 +6,8 @@ import { validarAbono, pagoCompleto, saldoPendiente } from "@/lib/facturacion/re
 
 import { ahoraEnEcuador }            from "@/lib/facturacion/fechaEcuador";
 import { codigoSriDeMetodo, mensajeCobroInvalido } from "@/lib/cobros/metodos";
+import { tomarPagosDeUna } from "@/lib/pagos-en-linea/deuna-documento";
+import { getFacturacionConfig } from "@/lib/facturacion/config";
 
 export const dynamic = "force-dynamic";
 
@@ -36,8 +38,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const registradoPor = session.user.nombre || "Portal";
   const abono = { monto, fecha: ahoraEnEcuador().toISOString(), formaPago, metodoPago, referencia, registradoPor };
 
+  // Fase 3a DeUna: el abono con DeUna toma su pago (nunca dos veces).
+  const tomaDeUna = await tomarPagosDeUna({
+    rol: session.user.rol, usuario: registradoPor,
+    cobros: [{ metodoPago, total: monto, referencia }], produccion: getFacturacionConfig().ambiente === "2",
+  });
+  if (!tomaDeUna.ok) return NextResponse.json({ success: false, error: tomaDeUna.error }, { status: tomaDeUna.status });
+
   try {
-    const { totalAbonado } = await agregarAbonoReserva(id, abono, reserva.abonos, reserva.cliente, reserva.totalAbonado);
+    let totalAbonado: number;
+    try { ({ totalAbonado } = await agregarAbonoReserva(id, abono, reserva.abonos, reserva.cliente, reserva.totalAbonado)); }
+    catch (e) { await tomaDeUna.liberar(); throw e; }
+    await tomaDeUna.confirmar(`Reserva ${reserva.numero}`);
 
     // Abono en la tabla centralizada + su movimiento financiero. Best-effort:
     // si falla, el abono queda igual en la reserva y se avisa al operador.
