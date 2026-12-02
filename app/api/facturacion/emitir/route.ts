@@ -26,6 +26,8 @@ import { esLineaAdicional, totalFinalLinea } from "@/lib/facturacion/reglas/cobr
 import { validarEmisionDesdeOrigen } from "@/lib/facturacion/gancho/cobroOrigen";
 import { verificarSaldoParaDocumento } from "@/lib/saldo-favor/servidor";
 import { montoSaldoEnPagos } from "@/lib/saldo-favor/reglas";
+import { tomarPagosDeUna, type CobroDocumento } from "@/lib/pagos-en-linea/deuna-documento";
+import { getFacturacionConfig } from "@/lib/facturacion/config";
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -98,6 +100,11 @@ export async function POST(request: Request) {
   // editan al emitir) y la venta adicional tiene su propia validación (número
   // obligatorio por método) más abajo — ver validarEmisionDesdeOrigen.
   const desdeCuenta = body.origen?.tipo === "orden" || body.origen?.tipo === "operacion";
+  // Fase 3a DeUna: cobros NUEVOS de este documento (mostrador o venta adicional).
+  // Los abonos de la cuenta ya se registraron antes y no se vuelven a tomar.
+  let cobrosNuevos: CobroDocumento[] = desdeCuenta
+    ? body.pagos.filter((p) => p.origenPago === "adicional").map((p) => ({ metodoPago: p.metodoPago, total: p.total, referencia: p.referencia }))
+    : [];
   // Auditoría ops, punto 7: todo cobro nuevo (mostrador, saldo de una
   // reserva, diferencia de un reemplazo) trae su MÉTODO, que dice a qué
   // cuenta entra el dinero; el código SRI se deduce aquí del método. Antes la
@@ -108,6 +115,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, error: cobros.error }, { status: 400 });
     }
     body.pagos = cobros.pagos;
+    cobrosNuevos = cobros.pagos.map((p) => ({ metodoPago: p.metodoPago, total: p.total, referencia: p.referencia }));
     // Auditoría ops, punto 13B-2: lo que se paga con saldo a favor (15) tiene
     // que existir en el saldo del cliente. Antes la compensación se aceptaba
     // sin mirar y el crédito se descontaba desde la pantalla, si acaso.
@@ -307,8 +315,17 @@ export async function POST(request: Request) {
     );
   }
 
+  // Fase 3a DeUna: se toma cada pago DeUna antes de emitir (nunca dos veces).
+  const tomaDeUna = await tomarPagosDeUna({
+    rol: session.user.rol, usuario: session.user.nombre || session.user.email || "Portal",
+    cobros: cobrosNuevos, produccion: getFacturacionConfig().ambiente === "2",
+  });
+  if (!tomaDeUna.ok) return NextResponse.json({ success: false, error: tomaDeUna.error }, { status: tomaDeUna.status });
+
   try {
     const resultado = await emitirFactura({ ...body, vendedor: session.user.nombre });
+    if (emisionConsumeBorrador(resultado.estado)) await tomaDeUna.confirmar(`Factura ${resultado.numeroFactura || resultado.recordId}`);
+    else await tomaDeUna.liberar();
 
     if (borradorOrigenId && emisionConsumeBorrador(resultado.estado)) {
       try {
@@ -349,6 +366,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ success: true, data: resultado });
   } catch (e) {
+    await tomaDeUna.liberar();
     console.error("[/api/facturacion/emitir POST]", e);
     if (e instanceof FacturacionRechazoError) {
       return NextResponse.json({ success: false, error: e.message }, { status: 400 });

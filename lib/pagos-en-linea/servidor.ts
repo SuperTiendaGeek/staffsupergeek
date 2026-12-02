@@ -61,6 +61,7 @@ import {
   actualizarIntento, crearIntento, intentoPorCodigo, intentosDeLaOrden, intentosDelPedido, intentosPorAutorizacion, intentosPorConciliar, intentosPorTransaccion, type IntentoRegistro,
 } from "./airtable";
 import { decidirAbonoDeUna } from "./abono-deuna";
+import { documentoDelPago } from "./deuna-uso";
 import { esDePrueba } from "@/lib/pruebas/servidor";
 import {
   CODIGO_PAGO_REGEX, decidirAplicacion, decidirAplicacionOrden, desgloseIva, estadoVisible, evaluarConfirmacion,
@@ -688,13 +689,16 @@ async function registrarSinReferencia(info: InfoDeUna, config: ConfigPasarela): 
     if (!(monto > 0)) problemas.push("monto vacío");
     // En QA no se busca abono a mano (nadie registra a mano un pago de pruebas).
     const manual = ambiente === "Prueba" ? null : (await abonosDeTransaccion(info.transferNumber, "DeUna"))[0] ?? null;
+    // Fase 3: ya se cobró en una factura, recibo o reserva (el aviso llegó tarde).
+    const documento = ambiente === "Prueba" || manual ? null : await documentoDelPago(info.transferNumber);
     const dIva = desgloseIva(monto);
     const { tarifa, neto } = tarifaYNeto(monto, "DeUna", "DeUna");
     const pagador = nombrePropio(info.ordererName);
-    const estado = problemas.length ? "En revisión" : manual ? "Aplicado" : "Por asignar";
+    const estado = problemas.length ? "En revisión" : manual || documento ? "Aplicado" : "Por asignar";
     const detalle = problemas.length
       ? textoDecision({ estado: "En revisión", motivo: `Pago DeUna sin referencia que no coincide: ${problemas.join("; ")}.` })
-      : manual ? "Llegó sin referencia y ya estaba registrado a mano (mismo N.º de transferencia)." : "Llegó sin referencia (QR impreso u otro cobro de DeUna).";
+      : manual ? "Llegó sin referencia y ya estaba registrado a mano (mismo N.º de transferencia)."
+      : documento ? `Llegó sin referencia y ya estaba cobrado en ${documento}.` : "Llegó sin referencia (QR impreso u otro cobro de DeUna).";
     let intento = await crearIntento({
       origen: "Sin referencia", pasarela: "DeUna", ambiente, para: "Lo que falta",
       monto, base: dIva.baseC / 100, iva: dIva.ivaC / 100, eleccion: "",
@@ -703,8 +707,9 @@ async function registrarSinReferencia(info: InfoDeUna, config: ConfigPasarela): 
       confirmadoEn: new Date().toISOString(), detalle,
     });
     intento = await actualizarIntento(intento.id, {
-      pago: resumenPago({ codigo: intento.codigo, cuenta: "Sin referencia", monto, pasarela: "DeUna", ambiente }),
+      pago: resumenPago({ codigo: intento.codigo, cuenta: documento ?? "Sin referencia", monto, pasarela: "DeUna", ambiente }),
       abonoId: manual?.id,
+      documento: documento ?? undefined,
     });
     if (estado === "Aplicado") return "ya_registrado";
     await avisarPersonal(
@@ -741,6 +746,11 @@ export async function asignarPagoRecibido(input: { codigo: string; destino: Dest
       if (manual) {
         await actualizarIntento(intento.id, { estado: "Aplicado", abonoId: manual.id, detalle: "Ya estaba registrado a mano (mismo N.º de transferencia)." });
         return { ok: false, status: 409, error: `Ese pago ya estaba registrado (ABO-${String(manual.idAbono).padStart(6, "0")}): no se volvió a registrar.` };
+      }
+      const documento = intento.ambiente === "Prueba" ? null : await documentoDelPago(intento.autorizacion);
+      if (documento) {
+        await actualizarIntento(intento.id, { estado: "Aplicado", documento, detalle: `Ya estaba cobrado en ${documento}.` });
+        return { ok: false, status: 409, error: `Ese pago ya se cobró en ${documento}: no se volvió a registrar.` };
       }
     }
     const cuenta = await cuentaCaja(d);

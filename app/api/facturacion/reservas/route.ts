@@ -2,6 +2,8 @@ import { codigoSriDeMetodo, mensajeCobroInvalido } from "@/lib/cobros/metodos";
 import { NextResponse }              from "next/server";
 import { requireFacturacionSession } from "@/lib/facturacion/api-auth";
 import { crearReserva, listarReservas } from "@/lib/facturacion/reservas/airtable";
+import { tomarPagosDeUna } from "@/lib/pagos-en-linea/deuna-documento";
+import { getFacturacionConfig } from "@/lib/facturacion/config";
 import { apartarItemParaReserva, liberarItem, registrarAbonoReserva } from "@/lib/facturacion/reservas/efectos";
 import { abonoMinimo, fechaLimiteReserva, PLAZOS_VALIDOS, validarAbono } from "@/lib/facturacion/reservas/reglas";
 import { ahoraEnEcuador }            from "@/lib/facturacion/fechaEcuador";
@@ -106,12 +108,20 @@ export async function POST(request: Request) {
   const registradoPor = session.user.nombre || "Portal";
   const abonoInicial = { monto: montoAbono, fecha: ahora.toISOString(), formaPago: formaPago!, metodoPago, referencia, registradoPor };
 
+  // Fase 3a DeUna: el abono inicial con DeUna toma su pago (nunca dos veces).
+  const tomaDeUna = await tomarPagosDeUna({
+    rol: session.user.rol, usuario: registradoPor,
+    cobros: [{ metodoPago, total: montoAbono, referencia }], produccion: getFacturacionConfig().ambiente === "2",
+  });
+  if (!tomaDeUna.ok) return NextResponse.json({ success: false, error: tomaDeUna.error }, { status: tomaDeUna.status });
+
   // Se aparta el ítem ANTES de crear la reserva: es la operación que puede
   // fallar por concurrencia (dos personas reservando la misma unidad a la vez)
   // y la que no debe quedar a medias. Si falla, no se crea nada.
   try {
     await apartarItemParaReserva(shippingItemId!);
   } catch (e) {
+    await tomaDeUna.liberar();
     return NextResponse.json(
       { success: false, error: e instanceof Error ? e.message : "No se pudo apartar el ítem." },
       { status: 409 }
@@ -130,9 +140,12 @@ export async function POST(request: Request) {
     // Compensar: el ítem quedó apartado para una reserva que no existe.
     try { await liberarItem(shippingItemId!); }
     catch (revertError) { console.error("[reservas POST] no se pudo revertir el apartado:", revertError); }
+    await tomaDeUna.liberar();
     console.error("[reservas POST]", e);
     return NextResponse.json({ success: false, error: e instanceof Error ? e.message : "Error al crear la reserva" }, { status: 500 });
   }
+
+  await tomaDeUna.confirmar(`Reserva ${creada.numero}`);
 
   // El abono a /finanzas es best-effort: si falla, la reserva y el apartado
   // siguen siendo válidos, pero hay que avisar para que alguien lo registre.

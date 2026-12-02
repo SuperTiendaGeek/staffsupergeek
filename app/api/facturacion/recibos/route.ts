@@ -17,6 +17,7 @@ import { verificarProductosDigitalesDisponibles, mensajeProductosDigitalesNoDisp
 import { verificarArticulosEntregables, mensajeNoEntregables } from "@/lib/facturacion/reglas/entregables";
 import { mensajePrecioShippingItemInvalido } from "@/lib/facturacion/reglas/preciosShippingItems";
 import { getFacturacionConfig }      from "@/lib/facturacion/config";
+import { tomarPagosDeUna } from "@/lib/pagos-en-linea/deuna-documento";
 import { ahoraEnEcuador }            from "@/lib/facturacion/fechaEcuador";
 import type { CrearReciboInput }     from "@/lib/facturacion/recibos/types";
 import type { DetalleFactura }       from "@/lib/facturacion/types/factura";
@@ -176,8 +177,20 @@ export async function POST(request: Request) {
     return NextResponse.json({ success: false, error: "No se pudo verificar que los artículos ya estén en la tienda. Intenta de nuevo." }, { status: 503 });
   }
 
+  // Fase 3a DeUna: mostrador = sus cobros; con origen = solo la venta adicional.
+  const tomaDeUna = await tomarPagosDeUna({
+    rol: session.user.rol, usuario: session.user.nombre || session.user.email || "Portal",
+    cobros: body.origen ? body.pagosAdicionales ?? [] : body.pagos ?? [],
+    produccion: getFacturacionConfig().ambiente === "2",
+  });
+  if (!tomaDeUna.ok) return NextResponse.json({ success: false, error: tomaDeUna.error }, { status: tomaDeUna.status });
+
   try {
-    const { recordId, numero, total } = await crearRecibo(body);
+    let creado: Awaited<ReturnType<typeof crearRecibo>>;
+    try { creado = await crearRecibo(body); }
+    catch (e) { await tomaDeUna.liberar(); throw e; }
+    const { recordId, numero, total } = creado;
+    await tomaDeUna.confirmar(`Recibo ${numero}`);
     const cfg = getFacturacionConfig();
 
     // PDF best-effort.
