@@ -6,6 +6,7 @@ import type { Decision, GrupoVista, LineaRetirada, Situacion, TotalesPrioridad, 
 import type { AlertaPublica, CartelPublico } from "@/lib/tecnicos/carteles/reglas";
 import type { MediosPago, OpcionDePago, PagoVisible, ParaPago } from "@/lib/pagos-en-linea/reglas";
 import { cobrarDeLaUrl } from "@/lib/pantalla-cliente/reglas";
+import { mensajeTransferenciaOrden } from "@/lib/tienda/datos";
 import { AvisoPagoEnRevision, AvisoPagoRecibido, CajaDeCobro, crearAbridor, type AbrirCajita } from "@/components/pagos-en-linea/CajaDeCobro";
 
 // Vista del cliente. Toda la lógica de qué se puede responder vive en el
@@ -317,8 +318,10 @@ function TarjetaGrupo({ g, lineas, decisiones, onElegir, abierta, onAbrir }: {
  * MISMA caja de cobro de los pedidos. Los repuestos aprobados se pagan
  * completos para pedirlos; la mano de obra puede esperar al retiro.
  */
-function TusPagos({ cuenta, pel, abrir, pagoReciente, autoAbrir, onActualizar, onPagoIniciado }: {
+function TusPagos({ cuenta, pel, abrir, pagoReciente, autoAbrir, onActualizar, onPagoIniciado, comprobante }: {
   autoAbrir: ParaPago | null;
+  /** Mensaje de WhatsApp con el comprobante de una transferencia. */
+  comprobante: (monto: number) => string;
   onPagoIniciado: (codigo: string) => void;
   cuenta: NonNullable<Vista["cuenta"]>;
   pel: Vista["pagoEnLinea"];
@@ -344,8 +347,8 @@ function TusPagos({ cuenta, pel, abrir, pagoReciente, autoAbrir, onActualizar, o
         <dt className="text-[#A7A7A7]">Total</dt><dd className="font-bold">{mon(cuenta.total)}</dd>
         <dt className="text-[#A7A7A7]">Pagaste</dt><dd>{mon(cuenta.pagado)}</dd>
         {cuenta.faltaRepuestos > 0.009 && <><dt className="text-[#A7A7A7]">Repuestos por pagar</dt><dd>{mon(cuenta.faltaRepuestos)}</dd></>}
-        <dt className="text-[#A7A7A7]">Falta</dt>
-        <dd className={`font-bold ${cuenta.falta > 0.009 ? "text-[#FFB547]" : "text-[#56E3A4]"}`}>{mon(cuenta.falta)}</dd>
+        <dt className="text-[19px] text-[#A7A7A7]">Falta</dt>
+        <dd className={`text-[19px] font-bold ${cuenta.falta > 0.009 ? "text-[#FFB547]" : "text-[#56E3A4]"}`}>{mon(cuenta.falta)}</dd>
       </dl>
       {!conCaja && cuenta.falta > 0.009 && p.ultimo?.estado !== "revision" && (
         <p className="text-xs text-[#A7A7A7]">Puedes pagarlo en la tienda.</p>
@@ -354,7 +357,7 @@ function TusPagos({ cuenta, pel, abrir, pagoReciente, autoAbrir, onActualizar, o
         <div className="border-t border-[#3A3A36] pt-3">
           <CajaDeCobro opciones={p.opciones} abrir={abrir} ultimo={p.ultimo} pagoReciente={pagoReciente} onActualizar={onActualizar}
             onPagoIniciado={onPagoIniciado} medios={p.medios}
-            etiquetas={ETIQUETAS_ORDEN} frases={FRASES_ORDEN} autoAbrir={autoAbrir}
+            etiquetas={ETIQUETAS_ORDEN} frases={FRASES_ORDEN} autoAbrir={autoAbrir} comprobante={comprobante}
             alternativa={conRepuestos
               ? "Los repuestos aprobados se pagan completos para poder pedirlos. También puedes pagar en la tienda."
               : "o págalo en la tienda al retirar"} />
@@ -633,7 +636,8 @@ export function PresupuestoPublicoClient({ token }: { token: string }) {
           </section>
         )}
 
-        {vista.cuenta && <TusPagos cuenta={vista.cuenta} pel={vista.pagoEnLinea} abrir={abrirPago} pagoReciente={pagoReciente} autoAbrir={cobrar} onActualizar={refrescarPagos} onPagoIniciado={setPagoReciente} />}
+        {vista.cuenta && <TusPagos cuenta={vista.cuenta} pel={vista.pagoEnLinea} abrir={abrirPago} pagoReciente={pagoReciente} autoAbrir={cobrar} onActualizar={refrescarPagos} onPagoIniciado={setPagoReciente}
+          comprobante={(m) => mensajeTransferenciaOrden({ nombre: vista.orden.cliente, orden: vista.orden.idVisible, monto: m })} />}
 
         {pendientes.length > 0 && (
           <section className="space-y-2">

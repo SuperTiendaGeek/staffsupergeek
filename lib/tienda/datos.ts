@@ -15,9 +15,18 @@ export const TIENDA = {
     nombre: "Banco Pichincha",
     tipo: "Ahorros",
     numero: "2206476693",
-    titular: "Alexis Ruben Bolaños Flores",
+    titular: "ALEXIS RUBÉN BOLAÑOS FLORES",
+    ruc: "1003710272001",
+    correo: "pagos@supertiendageek.com",
   },
 } as const;
+
+/** Mensaje para enviar por WhatsApp el comprobante de una transferencia de una orden. */
+export function mensajeTransferenciaOrden(input: { nombre: string; orden: string; monto: number }): string {
+  const quien = input.nombre.trim() ? `Hola, soy ${input.nombre.trim()}.` : "Hola.";
+  const monto = `$${(Math.round(input.monto * 100) / 100).toFixed(2).replace(/\.00$/, "")}`;
+  return `${quien} Te envío el comprobante de la transferencia de mi orden N° ${input.orden} por ${monto}.`;
+}
 
 /** Enlace de WhatsApp a la tienda con el mensaje ya escrito. */
 export function whatsappTienda(mensaje: string): string {
