@@ -255,7 +255,8 @@ export function MiPedidoClient({ token }: { token: string }) {
             {conCaja ? (
               // Punto 23 / 10D (maqueta 6a): pago con tarjeta encendido.
               <CajaDeCobro opciones={pel.opciones} abrir={abrirPago} ultimo={pel.ultimo} pagoReciente={pagoReciente}
-                onAbierta={setCajitaAbierta} onActualizar={cargar} autoAbrir={cobrar} medios={pel.medios} onPagoIniciado={setPagoReciente} />
+                onAbierta={setCajitaAbierta} onActualizar={cargar} autoAbrir={cobrar} medios={pel.medios} onPagoIniciado={setPagoReciente}
+                comprobante={(m) => mensajeComprobante({ nombre: v.nombre, codigo: v.codigo, monto: m })} />
             ) : (
               <>
                 <p className="font-bold text-[#F0F0EC]">Paga {usd(v.pago.faltaParaConfirmar)} para confirmar</p>
@@ -267,6 +268,8 @@ export function MiPedidoClient({ token }: { token: string }) {
               </>
             )}
             {!cajitaAbierta && pel.ultimo?.estado !== "sin_respuesta" && (<>
+            {/* Con la caja encendida, la transferencia es su tercer botón (maqueta 15). */}
+            {!conCaja && (<>
             <p className="text-center text-xs text-[#B5B5AE]">o por transferencia</p>
             <div className="flex flex-col gap-1.5 rounded-xl bg-[#252622] p-3 text-sm">
               <span className="text-xs text-[#B5B5AE]">{TIENDA.banco.nombre} · {TIENDA.banco.tipo}</span>
@@ -282,6 +285,7 @@ export function MiPedidoClient({ token }: { token: string }) {
               className="flex h-12 items-center justify-center rounded-xl bg-[#56E3A4] font-bold text-[#151613]">
               Enviar comprobante por WhatsApp
             </a>
+            </>)}
             <p className="text-center text-xs text-[#B5B5AE]">O paga en la tienda.</p>
             {v.opciones.length > 1 && !vencida && (
               <button type="button" onClick={() => { setCambiando(true); setAviso(""); }} className="h-9 text-xs text-[#B5B5AE] underline">Cambiar de opción</button>
@@ -330,12 +334,13 @@ export function MiPedidoClient({ token }: { token: string }) {
             {v.pago.recargo > 0.005 && <Fila k="Recargo por no retiro" val={usd(v.pago.recargo)} clase="text-[#FFB547]" />}
             <Fila k="Total" val={usd(v.pago.total)} clase="font-bold" />
             <Fila k="Pagaste" val={usd(v.pago.pagado)} />
-            {v.pago.faltaTotal > 0.009 && <Fila k="Falta (al retirar)" val={usd(v.pago.faltaTotal)} clase="font-bold text-[#FFB547]" />}
+            {v.pago.faltaTotal > 0.009 && <Fila k="Falta (al retirar)" val={usd(v.pago.faltaTotal)} clase="font-bold text-[#FFB547]" grande />}
             {v.fase === "confirmado" && conCaja && (
               // Punto 23 / 10D (maqueta 6b): pagar lo que falta antes de retirar.
               <div className="mt-1">
                 <CajaDeCobro titulo="saldo" alternativa="o págalo en la tienda al retirar" opciones={pel.opciones} abrir={abrirPago}
-                  ultimo={pel.ultimo} pagoReciente={pagoReciente} onActualizar={cargar} autoAbrir={cobrar} medios={pel.medios} onPagoIniciado={setPagoReciente} />
+                  ultimo={pel.ultimo} pagoReciente={pagoReciente} onActualizar={cargar} autoAbrir={cobrar} medios={pel.medios} onPagoIniciado={setPagoReciente}
+                  comprobante={(m) => mensajeComprobante({ nombre: v.nombre, codigo: v.codigo, monto: m })} />
               </div>
             )}
           </section>
@@ -403,8 +408,8 @@ function Resumen({ total, filas }: { total: number; filas: Array<[string, string
   );
 }
 
-function Fila({ k, val, clase = "" }: { k: string; val: string; clase?: string }) {
-  return <div className="flex items-baseline text-sm"><span className="text-[#B5B5AE]">{k}</span><span className={`ml-auto text-[#F0F0EC] ${clase}`}>{val}</span></div>;
+function Fila({ k, val, clase = "", grande = false }: { k: string; val: string; clase?: string; grande?: boolean }) {
+  return <div className={`flex items-baseline ${grande ? "text-[19px]" : "text-sm"}`}><span className="text-[#B5B5AE]">{k}</span><span className={`ml-auto text-[#F0F0EC] ${clase}`}>{val}</span></div>;
 }
 
 function Items({ items, borde = "border-[#3A3A36]", check = false }: { items: Array<{ id: string; descripcion: string; cantidad: number; subtotal: number }>; borde?: string; check?: boolean }) {
