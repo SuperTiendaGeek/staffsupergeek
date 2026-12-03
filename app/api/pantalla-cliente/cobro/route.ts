@@ -59,7 +59,9 @@ export async function GET(request: Request) {
  * pantalla del cliente. Body: { origen, id, para }. El monto lo pone el servidor.
  */
 export async function POST(request: Request) {
-  const body = (await request.json().catch(() => null)) as { origen?: unknown; id?: unknown; para?: unknown } | null;
+  const body = (await request.json().catch(() => null)) as { origen?: unknown; id?: unknown; para?: unknown; monto?: unknown } | null;
+  // Fase 4b: «Registrar pago» → «QR $X» manda el monto del abono.
+  const monto = typeof body?.monto === "number" && body.monto > 0 ? body.monto : undefined;
   const origen = body?.origen;
   const id = typeof body?.id === "string" ? body.id.trim() : "";
   const para = typeof body?.para === "string" && (PARA_PAGO as readonly string[]).includes(body.para) ? (body.para as ParaPago) : null;
@@ -72,7 +74,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ success: false, error: "No tienes permiso para cobrar en el mostrador." }, { status: 403, headers: NO_CACHE });
   }
   try {
-    const r = await abrirPagoMostrador({ origen: origen === "orden" ? "Orden" : "Pedido", id }, para, "DeUna");
+    const r = await abrirPagoMostrador({ origen: origen === "orden" ? "Orden" : "Pedido", id }, para, "DeUna", monto);
     if (!r.ok) return NextResponse.json({ success: false, error: r.error }, { status: r.status, headers: NO_CACHE });
     if (!r.deuna) return NextResponse.json({ success: false, error: "DeUna no devolvió el QR." }, { status: 502, headers: NO_CACHE });
     return NextResponse.json({ success: true, data: { codigo: r.codigo, monto: r.monto, qr: r.deuna.qr, venceEn: r.deuna.venceEn } }, { headers: NO_CACHE });
