@@ -31,6 +31,8 @@ export type DepsAviso = {
   buscarIntento(referenciaPL: string | null, idTransaccion: string): Promise<IntentoDelAviso | null>;
   /** Aplica el pago con la respuesta YA verificada (sin volver a consultar). Devuelve el estado final. */
   aplicarConInfo(codigo: string, info: InfoDeUna): Promise<EstadoPago>;
+  /** Fase 4 (3-dic): cobro DeUna de un documento (sin orden ni pedido): queda «Por asignar» para ese documento. */
+  aprobarSinDestino(codigo: string, info: InfoDeUna): Promise<EstadoPago>;
   /** Pago sin nuestra referencia (QR impreso): a la bandeja. */
   registrarSinReferencia(info: InfoDeUna): Promise<ResultadoAviso>;
 };
@@ -48,7 +50,11 @@ export async function flujoAviso(aviso: AvisoDeUna, deps: DepsAviso): Promise<Re
   if (intento && intento.pasarela === "DeUna") {
     // Un aviso de un ambiente nunca toca un cobro del otro.
     if (intento.ambiente !== deps.ambiente) return "ignorado";
-    if (!intento.conDestino) return "ya_registrado"; // ya está en la bandeja
+    if (!intento.conDestino) {
+      const estado = await deps.aprobarSinDestino(intento.codigo, info);
+      if (CUMPLIDO.has(estado)) return "procesado";
+      throw new ReintentarLuego(`El pago ${intento.codigo} quedó "${estado}": todavía no se registró.`);
+    } // ya está en la bandeja
     const estado = await deps.aplicarConInfo(intento.codigo, info);
     if (CUMPLIDO.has(estado)) return "procesado";
     throw new ReintentarLuego(`El pago ${intento.codigo} quedó "${estado}": todavía no se registró.`);

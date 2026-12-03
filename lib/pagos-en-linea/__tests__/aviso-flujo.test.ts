@@ -68,6 +68,7 @@ function deps(motor: ReturnType<typeof motorFalso>, consultar: DepsAviso["consul
     consultar,
     buscarIntento: async () => ({ codigo: "PL-000014", pasarela: "DeUna", ambiente: ambienteIntento, conDestino: true }),
     aplicarConInfo: motor.aplicarConInfo,
+    aprobarSinDestino: async () => "Por asignar",
     registrarSinReferencia: async () => "por_asignar",
   };
 }
@@ -146,6 +147,20 @@ const aviso = { idTransaccion: ID, referencia: "PL-000014" };
     const m = motorFalso();
     const r = await flujoAviso(aviso, deps(m, async () => ({ ...APROBADO, status: "REVERSED" })));
     assert(r === "ignorado" && m.abonos.length === 0, "pago devuelto → ignorado, sin abono");
+  }
+
+  // ─── Fase 4: cobro DeUna de un documento (sin orden ni pedido) ───
+  {
+    const m = motorFalso();
+    let aprobado = "";
+    const d = deps(m, async () => APROBADO);
+    d.buscarIntento = async () => ({ codigo: "PL-000030", pasarela: "DeUna", ambiente: "Prueba", conDestino: false });
+    d.aprobarSinDestino = async (codigo) => { aprobado = codigo; return "Por asignar"; };
+    const r = await flujoAviso(aviso, d);
+    assert(r === "procesado" && aprobado === "PL-000030" && m.abonos.length === 0, "QR de un documento pagado → queda «Por asignar» para ese documento (sin abono)");
+    d.aprobarSinDestino = async () => "Abierto";
+    const r2 = await flujoAviso(aviso, d).catch((e) => e);
+    assert(r2 instanceof ReintentarLuego, "QR de un documento que no se pudo aprobar → reintentar");
   }
 
   // ─── Retry-After ───

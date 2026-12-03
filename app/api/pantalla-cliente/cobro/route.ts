@@ -4,7 +4,8 @@ import { requireOperacionesSession } from "@/lib/operaciones/auth";
 import { datosCobroOrden, datosCobroPedido, SinEnlace } from "@/lib/pantalla-cliente/servidor";
 import { configPantalla } from "@/lib/pantalla-cliente/config-servidor";
 import { puedeUsarPantalla } from "@/lib/pantalla-cliente/config";
-import { abrirPagoMostrador } from "@/lib/pagos-en-linea/servidor";
+import { abrirPagoMostrador, estadoCobroQRDocumento } from "@/lib/pagos-en-linea/servidor";
+import { getSessionFromCookie } from "@/lib/session";
 import { PARA_PAGO, type ParaPago } from "@/lib/pagos-en-linea/reglas";
 
 export const dynamic = "force-dynamic";
@@ -22,6 +23,18 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const origen = url.searchParams.get("origen");
   const id = (url.searchParams.get("id") ?? "").trim();
+  // Fase 4: la pantalla pregunta si ya se pagó el QR de un documento (id = código PL).
+  if (origen === "documento" && /^PL-\d{6,}$/.test(id)) {
+    const s = await getSessionFromCookie();
+    if (!s) return NextResponse.json({ success: false, error: "No autenticado." }, { status: 401, headers: NO_CACHE });
+    if (!puedeUsarPantalla(s.user.rol, await configPantalla())) {
+      return NextResponse.json({ success: false, error: "No tienes permiso para cobrar en el mostrador." }, { status: 403, headers: NO_CACHE });
+    }
+    const e = await estadoCobroQRDocumento(id, false).catch(() => null);
+    if (!e) return NextResponse.json({ success: false, error: "Ese cobro no existe." }, { status: 404, headers: NO_CACHE });
+    const pagado = e.estado === "pagado" ? e.monto : 0;
+    return NextResponse.json({ success: true, data: { pagado, falta: Math.max(0, e.monto - pagado) } }, { headers: NO_CACHE });
+  }
   if ((origen !== "orden" && origen !== "pedido") || !/^rec[A-Za-z0-9]{14}$/.test(id)) {
     return NextResponse.json({ success: false, error: "Solicitud inválida." }, { status: 400, headers: NO_CACHE });
   }

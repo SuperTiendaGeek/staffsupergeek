@@ -60,13 +60,13 @@ import {
 import {
   actualizarIntento, crearIntento, intentoPorCodigo, intentosDeLaOrden, intentosDelPedido, intentosPorAutorizacion, intentosPorConciliar, intentosPorTransaccion, type IntentoRegistro,
 } from "./airtable";
-import { decidirAbonoDeUna } from "./abono-deuna";
+import { decidirAbonoDeUna, puedeRegistrarDeUna } from "./abono-deuna";
 import { documentoDelPago } from "./deuna-uso";
 import { esDePrueba } from "@/lib/pruebas/servidor";
 import {
   CODIGO_PAGO_REGEX, decidirAplicacion, decidirAplicacionOrden, desgloseIva, estadoVisible, evaluarConfirmacion,
   leerDecision, minutosDesde, montoACobrar, montoDeOpcion, opcionesDePagoOrden, resumenPago, tarifaYNeto, textoDecision,
-  parteValida, type DecisionAplicar, type ParaPago, type Pasarela,
+  parteValida, type DecisionAplicar, type EstadoPago, type ParaPago, type Pasarela,
 } from "./reglas";
 
 const usd = (n: number) => `$${(Math.round(n * 100) / 100).toFixed(2)}`;
@@ -626,7 +626,15 @@ export async function conciliarPagos(segundos = 50): Promise<ResultadoConciliaci
   for (const i of lista) {
     if (Date.now() - inicio > segundos * 1000) { r.sinTiempo = true; break; }
     const d = destinoDe(i);
-    if (!d) continue;
+    if (!d) {
+      // Fase 4: QR de un documento pagado cuyo aviso se perdió.
+      if (i.pasarela === "DeUna" && i.origen === "Sin referencia" && (i.estado === "Abierto" || i.estado === "Vencido")) {
+        r.revisados++;
+        const e = await estadoCobroQRDocumento(i.codigo, true).catch(() => null);
+        if (e?.estado === "pagado") r.aplicados++; else r.pendientes++;
+      }
+      continue;
+    }
     r.revisados++;
     try {
       await procesarIntento(d, i.codigo, "");
@@ -671,7 +679,94 @@ export async function procesarAvisoDeUna(aviso: AvisoDeUna, ambiente: "Producci�
       return (await intentoPorCodigo(codigo))?.estado ?? "Abierto";
     },
     registrarSinReferencia: (info) => registrarSinReferencia(info, config),
+    aprobarSinDestino: (codigo, info) => aprobarSinDestino(codigo, info),
   });
+}
+
+// ─── Fase 4 (dueño, 3-dic-2026): QR DeUna con el monto exacto de un documento ──
+// En el cobro de factura/recibo de mostrador, venta adicional o reserva, el
+// empleado pide un QR DeUna por el monto de la fila (pantalla del cliente).
+// No hay orden ni pedido: el pago queda «Por asignar» y el formulario lo
+// toma al emitir (fase 3a), igual que un pago del QR impreso.
+
+/** El aviso (o «Ya pagó») confirma un cobro DeUna sin cuenta: Abierto/Vencido → «Por asignar». */
+async function aprobarSinDestino(codigo: string, info: InfoDeUna): Promise<EstadoPago> {
+  return withLock(`cobro-qr:${codigo}`, async () => {
+    const i = await intentoPorCodigo(codigo);
+    if (!i) return "Rechazado";
+    if (i.estado !== "Abierto" && i.estado !== "Vencido") return i.estado;
+    const config = configDeUnaDe(i);
+    const ev = evaluarInfo(i, info, config.cajas);
+    if (ev.tipo === "pendiente" || ev.tipo === "no_encontrado") return i.estado;
+    if (ev.tipo !== "aprobado") {
+      await actualizarIntento(i.id, { estado: "En revisión", detalle: textoDecision({ estado: "En revisión", motivo: "El pago DeUna del QR no coincide con el cobro." }) });
+      return "En revisión";
+    }
+    const { tarifa, neto } = tarifaYNeto(i.monto, "DeUna", "DeUna");
+    await actualizarIntento(i.id, {
+      estado: "Por asignar", autorizacion: info.transferNumber, pagador: nombrePropio(info.ordererName) || undefined,
+      identificacion: info.ordererIdentification || undefined, confirmadoEn: new Date().toISOString(), tarifa, neto,
+      detalle: "Pagado con el QR del cobro de mostrador: falta emitir el documento.",
+    });
+    return "Por asignar";
+  });
+}
+
+export type CobroQR = { codigo: string; monto: number; qr: string; venceEn: string };
+export type EstadoCobroQR = { estado: "esperando" | "pagado" | "vencido" | "revision"; referencia: string; monto: number; pagador: string; pagadoEn: string };
+
+/** Pide a DeUna el QR de un documento (solo Staff/Administradores; DeUna real). */
+export async function abrirCobroQRDocumento(input: { monto: number; detalle: string; rol: string | undefined; usuario: string }): Promise<{ ok: true; cobro: CobroQR } | { ok: false; status: number; error: string }> {
+  if (!puedeRegistrarDeUna(input.rol)) return { ok: false, status: 403, error: "Los pagos DeUna los cobra el personal de Staff o Administración." };
+  const monto = Math.round(input.monto * 100) / 100;
+  if (!(monto >= 0.01 && monto <= 10_000)) return { ok: false, status: 400, error: "Monto no válido para el QR." };
+  const config = configPasarela("DeUna", "Producción");
+  if (!config.activa) return { ok: false, status: 409, error: "DeUna no está encendido." };
+  const dIva = desgloseIva(monto);
+  let intento = await crearIntento({
+    origen: "Sin referencia", pasarela: "DeUna", ambiente: "Producción", para: "Lo que falta",
+    monto, base: dIva.baseC / 100, iva: dIva.ivaC / 100, eleccion: "", medio: "DeUna",
+    detalle: `QR del cobro de mostrador (${input.usuario}).`,
+  });
+  const pago = resumenPago({ codigo: intento.codigo, cuenta: "Mostrador", monto, pasarela: "DeUna", ambiente: "Producción" });
+  try {
+    const cobro = await solicitarCobroDeUna(config, { codigo: intento.codigo, monto, detalle: input.detalle.slice(0, 60) || "Venta SUPER GEEK", caja: config.cajaMostrador });
+    intento = await actualizarIntento(intento.id, { pago, idTransaccion: cobro.transactionId });
+    const venceEn = new Date(Date.parse(intento.creado || new Date().toISOString()) + MINUTOS_VIGENCIA_DEUNA * 60_000).toISOString();
+    return { ok: true, cobro: { codigo: intento.codigo, monto, qr: cobro.qr, venceEn } };
+  } catch (e) {
+    console.error("[pagos en línea] QR de documento:", intento.codigo, e instanceof Error ? e.message : "error");
+    await actualizarIntento(intento.id, { pago, estado: "Rechazado", detalle: "DeUna no generó el QR (no se cobró nada)." }).catch(() => undefined);
+    return { ok: false, status: 502, error: "DeUna no respondió. Intenta de nuevo o usa el QR impreso." };
+  }
+}
+
+/** ¿Ya pagó? consultar = preguntar a DeUna en el momento («Ya pagó»); si no, solo se lee. */
+export async function estadoCobroQRDocumento(codigo: string, consultar: boolean): Promise<EstadoCobroQR | null> {
+  let i = await intentoPorCodigo(codigo);
+  if (!i || i.pasarela !== "DeUna" || destinoDe(i)) return null;
+  if (consultar && (i.estado === "Abierto" || i.estado === "Vencido") && i.idTransaccion) {
+    try {
+      const info = await consultarPagoDeUna(configDeUnaDe(i), i.idTransaccion, "transaccion");
+      if (info.status === "APPROVED") { await aprobarSinDestino(i.codigo, info); i = (await intentoPorCodigo(codigo)) ?? i; }
+    } catch (e) {
+      console.error("[pagos en línea] consultar QR de documento:", codigo, e instanceof Error ? e.message : "error");
+    }
+  }
+  const pagado = i.estado === "Por asignar" || i.estado === "Aplicado";
+  const vencido = i.estado === "Vencido" || i.estado === "Rechazado" || (i.estado === "Abierto" && minutosDesde(i.creado) > MINUTOS_VIGENCIA_DEUNA);
+  return {
+    estado: pagado ? "pagado" : i.estado === "En revisión" ? "revision" : vencido ? "vencido" : "esperando",
+    referencia: pagado ? i.autorizacion : "", monto: i.monto, pagador: i.pagador, pagadoEn: i.confirmadoEn,
+  };
+}
+
+/** «Cancelar»: el QR deja de esperarse (si el cliente igual paga, el aviso lo deja «Por asignar»). */
+export async function cancelarCobroQRDocumento(codigo: string): Promise<void> {
+  const i = await intentoPorCodigo(codigo);
+  if (i && i.pasarela === "DeUna" && !destinoDe(i) && i.estado === "Abierto") {
+    await actualizarIntento(i.id, { estado: "Vencido", detalle: "QR del cobro de mostrador cancelado por el empleado." });
+  }
 }
 
 /**

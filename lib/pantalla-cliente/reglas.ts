@@ -26,7 +26,8 @@ export const SEGUNDOS_LATIDO = 2;
 /** Sin latido por este tiempo, la pantalla se da por apagada. */
 export const SEGUNDOS_SIN_LATIDO = 6;
 
-export type OrigenCobro = "orden" | "pedido";
+/** Fase 4 (3-dic): "documento" = factura/recibo/reserva en el mostrador (id = código PL del QR). */
+export type OrigenCobro = "orden" | "pedido" | "documento";
 
 /** Lo que el cliente ve mientras paga en el mostrador (solo datos públicos). */
 export type CobroEnPantalla = {

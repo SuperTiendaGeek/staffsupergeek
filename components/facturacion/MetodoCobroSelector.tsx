@@ -18,6 +18,8 @@ export function MetodoCobroSelector({
   disabled = false,
   etiqueta = "Método de cobro",
   onMonto,
+  montoQR,
+  qrTitulo = "Reserva",
 }: {
   metodo: string;
   referencia: string;
@@ -27,6 +29,9 @@ export function MetodoCobroSelector({
   etiqueta?: string;
   /** Fase 3a DeUna: al elegir el pago, su monto pasa al abono. */
   onMonto?: (monto: number) => void;
+  /** Fase 4: monto del QR DeUna (sin monto, no hay botón «QR $X»). */
+  montoQR?: number;
+  qrTitulo?: string;
 }) {
   const exige = requiereNumeroTransaccion(metodo);
   const [deunaManual, setDeunaManual] = useState(false);
@@ -48,6 +53,7 @@ export function MetodoCobroSelector({
           disabled={disabled}
           onManual={(m) => { setDeunaManual(m); onReferencia(""); }}
           onElegir={(x) => { onReferencia(x?.referencia ?? ""); if (x) onMonto?.(x.monto); }}
+          qr={montoQR && montoQR > 0 ? { monto: Math.round(montoQR * 100) / 100, titulo: qrTitulo } : null}
         />
       )}
       {(metodo !== "DeUna" || deunaManual) && <input

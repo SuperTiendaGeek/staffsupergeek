@@ -132,6 +132,7 @@ export function PagosPorMetodo({
   saldoAFavor = 0,
   sobranteASaldo = false,
   clienteSaldo = null,
+  qrTitulo,
 }: {
   titulo: string;
   total: number;
@@ -147,6 +148,8 @@ export function PagosPorMetodo({
   sobranteASaldo?: boolean;
   /** Nombre del cliente con cédula (null = Consumidor Final o sin cliente). */
   clienteSaldo?: string | null;
+  /** Fase 4: título del cobro en la pantalla del cliente («Recibo», «Factura»…). */
+  qrTitulo?: string;
 }) {
   const suma = round2(pagos.reduce((s, p) => s + (p.total || 0), 0));
   const falta = round2(total - suma);
@@ -209,6 +212,7 @@ export function PagosPorMetodo({
                 manual={!!p.deunaManual}
                 onManual={(m) => actualizar(p._id, { deunaManual: m, referencia: "" })}
                 onElegir={(x) => actualizar(p._id, x ? { referencia: x.referencia, total: round2(x.monto) } : { referencia: "" })}
+                qr={{ monto: round2(p.total), titulo: qrTitulo ?? titulo, cliente: clienteSaldo ?? undefined }}
               />
             )}
             {p.metodoPago !== METODO_SALDO_A_FAVOR && (p.metodoPago !== "DeUna" || p.deunaManual) && (

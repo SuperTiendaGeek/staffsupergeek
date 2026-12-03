@@ -238,7 +238,7 @@ function DetalleReserva({ reserva, onClose, onCambio }: { reserva: Detalle; onCl
             <p className="text-[10px] text-[#666] uppercase tracking-wider mb-2">Registrar abono</p>
             <div className="flex items-end gap-2">
               <div className="w-28"><label className="block mb-1 text-[10px] text-[#666]">Monto</label><input type="number" min="0" step="0.01" value={abono} onChange={(e) => setAbono(e.target.value)} className="w-full rounded-lg bg-[#252622] border border-[#3A3A36] px-3 py-2 text-sm text-[#F5F5F5]" placeholder="0.00" /></div>
-              <div className="flex-1"><MetodoCobroSelector metodo={metodoPago} referencia={referencia} onMetodo={setMetodoPago} onReferencia={setReferencia} onMonto={(m) => setAbono(m.toFixed(2))} /></div>
+              <div className="flex-1"><MetodoCobroSelector metodo={metodoPago} referencia={referencia} onMetodo={setMetodoPago} onReferencia={setReferencia} onMonto={(m) => setAbono(m.toFixed(2))} montoQR={parseFloat(abono) || 0} qrTitulo={`Abono reserva ${reserva.numero}`} /></div>
               <button disabled={accion === "abono"} onClick={registrarAbono} className="rounded-full bg-[#D7FF4F] text-[#151515] px-4 py-2 text-xs font-bold hover:brightness-105 disabled:opacity-40">{accion === "abono" ? "…" : "Abonar"}</button>
             </div>
           </div>
@@ -377,6 +377,8 @@ function FacturarReservaModal({ reserva, onClose, onFacturada }: { reserva: Deta
             {tieneSaldo && (
               <MetodoCobroSelector
                 etiqueta="Cobro del saldo"
+                montoQR={resumen.saldo}
+                qrTitulo="Saldo de la reserva"
                 metodo={saldoMetodo}
                 referencia={saldoReferencia}
                 onMetodo={setSaldoMetodo}

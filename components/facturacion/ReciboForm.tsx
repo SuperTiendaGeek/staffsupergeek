@@ -273,7 +273,7 @@ export function ReciboForm({ prefactura, origen, bannerOrigen, saldoPorCobrar }:
         {origen
           ? <PagosVentaAdicional total={totalAdicional} pagos={pagosAdicionales} onChange={setPagosAdicionales} saldoAFavor={saldoAFavorCliente} />
           : <PagosPorMetodo titulo="Cobro" total={total} pagos={pagosMostrador} onChange={setPagosMostrador} saldoAFavor={saldoAFavorCliente}
-              sobranteASaldo clienteSaldo={!cliente.esConsumidorFinal && cliente.airtableId ? cliente.razonSocial : null} />}
+              sobranteASaldo clienteSaldo={!cliente.esConsumidorFinal && cliente.airtableId ? cliente.razonSocial : null} qrTitulo="Recibo" />}
 
         <div className="flex justify-end mt-4">
           <table className="text-sm">
