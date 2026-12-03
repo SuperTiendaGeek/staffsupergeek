@@ -3,6 +3,7 @@
  * Ejecutar: npm test pagos-en-linea
  */
 import {
+  abonoMostradorValido,
   codigoPago, decidirAplicacion, leerDecision, pagoParaMostrar, textoDecision, desgloseIva, estadoVisible, evaluarConfirmacion, huellaEleccion, medioPayPhone,
   montoACobrar, opcionesDePago, resumenPago, tarifaYNeto, tarjetaVisible, type CuentaParaCobro,
   decidirAplicacionOrden, montoDeOpcion, opcionesDePagoOrden,
@@ -133,6 +134,17 @@ assert(resumenPago({ codigo: "PL-000001", cuenta: "OP-142", monto: 205, pasarela
   const demas = decidirAplicacionOrden({ monto: 145, cuenta: { cerrada: false, porCobrar: 40, faltaRepuestos: 0 } });
   assert(demas.estado === "En revisión", "pagó de más (otra pestaña): en revisión, nunca se pierde");
   assert(decidirAplicacionOrden({ monto: 40, cuenta: { cerrada: true, porCobrar: 40, faltaRepuestos: 0 } }).estado === "En revisión", "orden ya entregada: en revisión");
+}
+
+// Fase 4b: abono con QR DeUna desde «Registrar pago» (de $0,01 hasta lo que falta).
+{
+  const a = abonoMostradorValido(20, 105);
+  assert(a.ok && a.monto === 20, "abono QR: $20 de $105 que faltan → se cobra $20");
+  const b = abonoMostradorValido(105, 105);
+  assert(b.ok && b.monto === 105, "abono QR: todo lo que falta → se acepta");
+  assert(!abonoMostradorValido(106, 105).ok, "abono QR: más de lo que falta → rechazado");
+  assert(!abonoMostradorValido(0, 105).ok && !abonoMostradorValido(NaN, 105).ok, "abono QR: $0 o vacío → rechazado");
+  assert(abonoMostradorValido(0.5, 105).ok, "abono QR: menos de $1 (p. ej. $0,50) → se acepta en el mostrador");
 }
 
 if (fallos) { console.error(`\n${fallos} fallo(s)`); process.exit(1); }

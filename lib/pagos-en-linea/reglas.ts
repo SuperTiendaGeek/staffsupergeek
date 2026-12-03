@@ -110,6 +110,18 @@ export function parteValida(parte: number, total: number): { ok: true; monto: nu
   return { ok: true, monto: p };
 }
 
+/**
+ * Fase 4b (dueño, 3-dic-2026): abono con QR DeUna desde «Registrar pago» en el
+ * mostrador. El empleado decide cuánto abona el cliente: de $0,01 hasta lo
+ * que falta (el enlace del cliente sigue con sus propias reglas).
+ */
+export function abonoMostradorValido(monto: number, falta: number): { ok: true; monto: number } | { ok: false; error: string } {
+  const m = r2(Number(monto));
+  const max = r2(falta);
+  if (!Number.isFinite(m) || m < 0.01 || m > max + 0.009) return { ok: false, error: `El abono con DeUna debe estar entre $0.01 y ${usd(max)}.` };
+  return { ok: true, monto: Math.min(m, max) };
+}
+
 // ─── Órdenes de reparación (maquetas 7a y 7b, dueño 17-nov) ─────────────────
 
 /**

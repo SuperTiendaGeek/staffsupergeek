@@ -297,6 +297,9 @@ export function RegistrarAbonoModal({ operacionId, ordenId, montoSugerido, saldo
           {/* Maqueta 12b: con DeUna se elige el pago que ya llegó. */}
           {metodoPago === "DeUna" && (
             <ElegirPagoDeUna referencia={numeroTransaccion} manual={deUnaManual}
+              cuenta={ordenId ? { origen: "orden", id: ordenId } : operacionId ? { origen: "pedido", id: operacionId } : null}
+              montoQR={montoValido ? montoNum : 0}
+              onPagadoQR={() => { onSuccess(); }}
               onManual={(m) => { setDeUnaManual(m); setNumeroTransaccion(""); }}
               onElegir={(p) => { setNumeroTransaccion(p.referencia); setMonto(p.monto.toFixed(2)); }} />
           )}

@@ -1820,6 +1820,15 @@ export function OrdenDetalleClient() {
                   </div>
                   {abonoMetodoPago === "DeUna" && (
                     <ElegirPagoDeUna referencia={abonoNumeroTransaccion} manual={abonoDeUnaManual}
+                      cuenta={{ origen: "orden", id: orden.recordId }}
+                      montoQR={parseFloat(abonoMonto) > 0 ? parseFloat(abonoMonto) : 0}
+                      onPagadoQR={(m) => {
+                        // Fase 4b: el abono del QR se registró solo (mismo motor que el enlace del cliente).
+                        setOpenAbonoModal(false);
+                        resetAbonoForm();
+                        setAbonoMessage(`Pago DeUna recibido · $${m.toFixed(2)}`);
+                        void refreshOrdenDetalleFinanzas();
+                      }}
                       onManual={(m) => { setAbonoDeUnaManual(m); setAbonoNumeroTransaccion(""); }}
                       onElegir={(p) => { setAbonoNumeroTransaccion(p.referencia); setAbonoMonto(p.monto.toFixed(2)); }} />
                   )}

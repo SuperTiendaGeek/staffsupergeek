@@ -6,8 +6,10 @@
 // solos. Así el mismo pago no entra dos veces ni queda colgado en la bandeja
 // (la bandeja lo reconoce por el N.º de transferencia y lo enlaza sola).
 
-import { useEffect, useState } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Loader2, QrCode, RefreshCw } from "lucide-react";
+import { EsperandoQR, useCobroQR, type CobroQR } from "@/components/pagos-en-linea/CobroQR";
+import type { CobroEnPantalla } from "@/lib/pantalla-cliente/reglas";
 import { cuandoPago } from "@/lib/pagos-en-linea/bandeja";
 
 type Reciente = { codigo: string; monto: number; pagador: string; cedula: string; referencia: string; pagadoEn: string };
@@ -18,19 +20,51 @@ const usd = (n: number) => `$${(Math.round(n * 100) / 100).toFixed(2)}`;
 // fijo. Escribir el número a mano es la excepción (DeUna tarda y el cliente
 // muestra el pago): solo Staff y Administradores, 12 dígitos. Los técnicos no
 // registran pagos DeUna. El servidor lo vuelve a validar (abono-deuna.ts).
-export function ElegirPagoDeUna({ referencia, onElegir, manual, onManual }: {
+/** Fase 4b: la cuenta del abono (para el «QR $X» que se registra solo). */
+export type CuentaQR = { origen: "orden" | "pedido"; id: string };
+type DatosPantalla = { codigo: string; cliente: string; detalle: string; lineas: CobroEnPantalla["lineas"]; total: number; pagado: number; falta: number };
+
+export function ElegirPagoDeUna({ referencia, onElegir, manual, onManual, cuenta, montoQR, onPagadoQR }: {
   /** N.º de transacción escrito en el formulario (para marcar el elegido). */
   referencia: string;
   onElegir: (pago: { referencia: string; monto: number }) => void;
   /** ¿El empleado está escribiendo el número a mano? */
   manual: boolean;
   onManual: (manual: boolean) => void;
+  /** Fase 4b (dueño, 3-dic): «QR $X» por el monto del abono; al pagar, el abono se registra solo. */
+  cuenta?: CuentaQR | null;
+  montoQR?: number;
+  onPagadoQR?: (monto: number) => void;
 }) {
   const [lista, setLista] = useState<Reciente[] | null>(null);
   const [error, setError] = useState("");
   const [vuelta, setVuelta] = useState(0);
   // Técnicos no usan la bandeja ni registran pagos DeUna (fase 2).
   const [sinPermiso, setSinPermiso] = useState(false);
+  const alPagar = useCallback((p: { monto: number }) => onPagadoQR?.(p.monto), [onPagadoQR]);
+  const q = useCobroQR(alPagar);
+  const usdQR = (n: number) => `$${(Math.round(n * 100) / 100).toFixed(2)}`;
+  const puedeQR = !!cuenta && !!montoQR && montoQR > 0;
+
+  function pedirQR() {
+    if (!cuenta || !montoQR) return;
+    let datos: DatosPantalla | null = null;
+    void q.abrir(
+      async () => {
+        const g = await fetch(`/api/pantalla-cliente/cobro?origen=${cuenta.origen}&id=${cuenta.id}`, { cache: "no-store" }).then((r) => r.json()).catch(() => null) as { success?: boolean; data?: DatosPantalla } | null;
+        datos = g?.success && g.data ? g.data : null;
+        const r = await fetch("/api/pantalla-cliente/cobro", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ origen: cuenta.origen, id: cuenta.id, para: "Lo que falta", monto: Math.round(montoQR * 100) / 100 }) });
+        const j = (await r.json()) as { success: boolean; data?: CobroQR; error?: string };
+        if (!j.success || !j.data) throw new Error(j.error ?? "No se pudo pedir el QR.");
+        return j.data;
+      },
+      (c) => datos ? {
+        origen: cuenta.origen, id: cuenta.id, codigo: datos.codigo, cliente: datos.cliente, detalle: datos.detalle, lineas: datos.lineas,
+        total: datos.total, pagado: datos.pagado, falta: datos.falta, para: "Lo que falta", vasAPagar: c.monto, url: "",
+        deuna: { qr: c.qr, codigo: c.codigo, venceEn: c.venceEn },
+      } : null,
+    );
+  }
 
   useEffect(() => {
     let vivo = true;
@@ -79,8 +113,16 @@ export function ElegirPagoDeUna({ referencia, onElegir, manual, onManual }: {
       <div className="flex items-center gap-2">
         <span className="inline-flex h-[20px] items-center rounded-full bg-[#8DB8FF]/[0.13] px-2 text-[11px] font-semibold text-[#8DB8FF]">DeUna</span>
         <b className="text-xs text-[#F0F0EC]">Elige el pago que recibiste</b>
-        <button type="button" aria-label="Actualizar" onClick={() => setVuelta((n) => n + 1)} className="ml-auto text-[#B5B5AE]"><RefreshCw size={12} /></button>
+        {puedeQR && !q.cobro && (
+          <button type="button" disabled={q.pidiendo} onClick={pedirQR} aria-label={`Mostrar QR de DeUna por ${usdQR(montoQR!)}`}
+            className="ml-auto inline-flex items-center gap-1 rounded border border-[#D7FF4F]/70 bg-[#D7FF4F]/10 px-2 py-0.5 text-[11px] font-bold text-[#D7FF4F] disabled:opacity-50">
+            <QrCode size={12} aria-hidden />{q.pidiendo ? "…" : `QR ${usdQR(montoQR!)}`}
+          </button>
+        )}
+        <button type="button" aria-label="Actualizar" onClick={() => setVuelta((n) => n + 1)} className={`${puedeQR && !q.cobro ? "" : "ml-auto "}text-[#B5B5AE]`}><RefreshCw size={12} /></button>
       </div>
+      {q.error && <p className="text-[11px] text-[#FF7A70]">{q.error}</p>}
+      {q.cobro ? <EsperandoQR q={q} onOtro={pedirQR} /> : (<>
       <p className="text-[11px] text-[#B5B5AE]">Pagos DeUna sin asignar de los últimos 3 días.</p>
       {lista === null && <p className="flex items-center gap-1.5 text-[11px] text-[#B5B5AE]"><Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden /> Buscando pagos…</p>}
       {lista && lista.length === 0 && (
@@ -102,6 +144,7 @@ export function ElegirPagoDeUna({ referencia, onElegir, manual, onManual }: {
       })}
       <p className="text-[11px] text-[#B5B5AE]">El número y el monto se llenan solos y no se pueden cambiar: un mismo pago no se registra dos veces.</p>
       <button type="button" onClick={() => onManual(true)} className="text-[11px] font-semibold text-[#8DB8FF] underline-offset-2 hover:underline">¿DeUna tarda y el cliente te muestra el pago? Escribir el número</button>
+      </>)}
     </div>
   );
 }

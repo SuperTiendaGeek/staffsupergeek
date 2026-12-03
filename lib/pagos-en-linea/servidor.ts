@@ -66,7 +66,7 @@ import { esDePrueba } from "@/lib/pruebas/servidor";
 import {
   CODIGO_PAGO_REGEX, decidirAplicacion, decidirAplicacionOrden, desgloseIva, estadoVisible, evaluarConfirmacion,
   leerDecision, minutosDesde, montoACobrar, montoDeOpcion, opcionesDePagoOrden, resumenPago, tarifaYNeto, textoDecision,
-  parteValida, type DecisionAplicar, type EstadoPago, type ParaPago, type Pasarela,
+  abonoMostradorValido, parteValida, type DecisionAplicar, type EstadoPago, type ParaPago, type Pasarela,
 } from "./reglas";
 
 const usd = (n: number) => `$${(Math.round(n * 100) / 100).toFixed(2)}`;
@@ -190,7 +190,7 @@ async function abrirPago(d: Destino, para: ParaPago, pasarela: Pasarela, parte?:
     if (!pasarelaDisponible(config, cuenta.codigo, cuenta.esPrueba)) return { ok: false, status: 409, error: NO_DISPONIBLE[pasarela] };
     const total = cuenta.monto(para);
     if (!total.ok) return { ok: false, status: 409, error: total.error };
-    const m = parte == null ? total : parteValida(parte, total.monto);
+    const m = parte == null ? total : mostrador ? abonoMostradorValido(parte, total.monto) : parteValida(parte, total.monto);
     if (!m.ok) return { ok: false, status: 400, error: m.error };
 
     // Con factura o recibo ya emitidos, solo se cobra si queda saldo real
@@ -255,8 +255,9 @@ async function abrirPago(d: Destino, para: ParaPago, pasarela: Pasarela, parte?:
  * para la orden o el pedido que tiene enfrente. Mismo motor y mismas reglas
  * que el enlace del cliente (el monto lo calcula el servidor).
  */
-export async function abrirPagoMostrador(d: Destino, para: ParaPago, pasarela: Pasarela): Promise<ResultadoAbrir> {
-  return abrirPago(d, para, pasarela, undefined, true);
+export async function abrirPagoMostrador(d: Destino, para: ParaPago, pasarela: Pasarela, monto?: number): Promise<ResultadoAbrir> {
+  // Fase 4b: «Registrar pago» → «QR $X» = un abono por el monto que diga el empleado.
+  return abrirPago(d, para, pasarela, monto, true);
 }
 
 /** La pantalla del mostrador pregunta si ya pagó: se revisan los cobros abiertos. */
@@ -744,7 +745,20 @@ export async function abrirCobroQRDocumento(input: { monto: number; detalle: str
 /** ¿Ya pagó? consultar = preguntar a DeUna en el momento («Ya pagó»); si no, solo se lee. */
 export async function estadoCobroQRDocumento(codigo: string, consultar: boolean): Promise<EstadoCobroQR | null> {
   let i = await intentoPorCodigo(codigo);
-  if (!i || i.pasarela !== "DeUna" || destinoDe(i)) return null;
+  if (!i || i.pasarela !== "DeUna") return null;
+  const d = destinoDe(i);
+  if (d) {
+    // Fase 4b: QR de un abono (orden u operación): el pago se registra solo en la cuenta.
+    if (consultar && (i.estado === "Abierto" || i.estado === "Aprobado") && i.idTransaccion) {
+      await procesarIntento(d, i.codigo, "").catch((e) => console.error("[pagos en línea] consultar QR de abono:", codigo, e instanceof Error ? e.message : "error"));
+      i = (await intentoPorCodigo(codigo)) ?? i;
+    }
+    const vencidoA = i.estado === "Vencido" || i.estado === "Rechazado" || (i.estado === "Abierto" && minutosDesde(i.creado) > MINUTOS_VIGENCIA_DEUNA);
+    return {
+      estado: i.estado === "Aplicado" ? "pagado" : i.estado === "En revisión" ? "revision" : vencidoA ? "vencido" : "esperando",
+      referencia: i.estado === "Aplicado" ? i.autorizacion : "", monto: i.monto, pagador: i.pagador, pagadoEn: i.confirmadoEn,
+    };
+  }
   if (consultar && (i.estado === "Abierto" || i.estado === "Vencido") && i.idTransaccion) {
     try {
       const info = await consultarPagoDeUna(configDeUnaDe(i), i.idTransaccion, "transaccion");
@@ -764,7 +778,7 @@ export async function estadoCobroQRDocumento(codigo: string, consultar: boolean)
 /** «Cancelar»: el QR deja de esperarse (si el cliente igual paga, el aviso lo deja «Por asignar»). */
 export async function cancelarCobroQRDocumento(codigo: string): Promise<void> {
   const i = await intentoPorCodigo(codigo);
-  if (i && i.pasarela === "DeUna" && !destinoDe(i) && i.estado === "Abierto") {
+  if (i && i.pasarela === "DeUna" && i.estado === "Abierto") {
     await actualizarIntento(i.id, { estado: "Vencido", detalle: "QR del cobro de mostrador cancelado por el empleado." });
   }
 }
