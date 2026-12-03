@@ -64,7 +64,7 @@ export function PantallaClienteApp({ ajustes }: { ajustes: AjustesVentana }) {
 
   // Mientras cobra: consulta la cuenta para saber si el cliente ya pagó.
   // La prueba de Administrar (id "prueba") no consulta ninguna cuenta.
-  const cobroId = estado.vista === "cobro" && /^rec/.test(estado.cobro.id) ? `${estado.cobro.origen}:${estado.cobro.id}` : "";
+  const cobroId = estado.vista === "cobro" && /^(rec|PL-)/.test(estado.cobro.id) ? `${estado.cobro.origen}:${estado.cobro.id}` : "";
   useEffect(() => {
     if (!cobroId) return;
     const [origen, id] = cobroId.split(":");

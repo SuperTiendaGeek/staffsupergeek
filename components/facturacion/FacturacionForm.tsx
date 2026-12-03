@@ -1380,6 +1380,7 @@ export function FacturacionForm({
                     saldoAFavor={saldoAFavorCliente}
                     sobranteASaldo
                     clienteSaldo={modoCliente !== "consumidor" && cliente.airtableId ? cliente.razonSocial : null}
+                    qrTitulo="Factura"
                   />
                 )}
               </>

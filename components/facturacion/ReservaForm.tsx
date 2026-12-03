@@ -150,7 +150,7 @@ export function ReservaForm() {
             <label className={LABEL}>Abono inicial{item ? ` (mín. ${mon(minimo)})` : ""}</label>
             <input type="number" min="0" step="0.01" value={abono} onChange={(e) => setAbono(e.target.value)} className={INPUT} placeholder="0.00" />
           </div>
-          <MetodoCobroSelector metodo={metodoPago} referencia={referencia} onMetodo={setMetodoPago} onReferencia={setReferencia} onMonto={(m) => setAbono(m.toFixed(2))} />
+          <MetodoCobroSelector metodo={metodoPago} referencia={referencia} onMetodo={setMetodoPago} onReferencia={setReferencia} onMonto={(m) => setAbono(m.toFixed(2))} montoQR={parseFloat(abono) || 0} qrTitulo="Reserva" />
         </div>
         {item && (
           <div className="mt-3 flex justify-end text-sm">

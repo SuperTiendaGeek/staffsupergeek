@@ -18,7 +18,10 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Copy, MonitorSmartphone, X } from "lucide-react";
 import { buildWhatsAppUrl } from "@/lib/tecnicos/whatsapp";
-import { mensajeCobro, urlConCobro, type CobroEnPantalla, type OrigenCobro } from "@/lib/pantalla-cliente/reglas";
+import { mensajeCobro, urlConCobro, type CobroEnPantalla, type OrigenCobro as OrigenTodos } from "@/lib/pantalla-cliente/reglas";
+
+/** Aquí solo cuentas (orden o pedido); los documentos cobran desde su formulario (fase 4). */
+type OrigenCobro = Exclude<OrigenTodos, "documento">;
 import type { OpcionDePago, ParaPago } from "@/lib/pagos-en-linea/reglas";
 import type { DatosCobroMostrador } from "@/lib/pantalla-cliente/servidor";
 import { usePantallaCliente } from "./usePantallaCliente";
