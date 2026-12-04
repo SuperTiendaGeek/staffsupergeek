@@ -10737,6 +10737,16 @@ async function moverActivoSinTurno(
 
   const aActivo = input.accion === "uso-local";
   if (!aActivo && input.accion !== "venta") throw new Error("Acción no válida.");
+  // La relación con una caja recibida es historial logístico, no una caja
+  // todavía en movimiento. Consultarla solo al separar evita cambiar los
+  // recorridos de baja, reversión o traslado de todas las unidades.
+  if (articulo.enPacking && item.recibido === true && cantidad > 0 && cantidad < total) {
+    const packing = await getShippingV2PackingById(cleanString(item.packingId), systemShippingV2Access(), {
+      includeItems: false,
+      includeAiName: false,
+    });
+    articulo.estadoPacking = packing.estado;
+  }
   const ev = aActivo
     ? evaluarPasarAUsoLocal(articulo, { cantidad, esAdministrador, motivo })
     : evaluarPasarALaVenta(articulo, { cantidad, esAdministrador, motivo });

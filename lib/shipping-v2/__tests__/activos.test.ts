@@ -47,6 +47,24 @@ assert(!ok(evaluarPasarAUsoLocal({ ...cables, recibido: false, estado: "En trán
 assert(!ok(evaluarPasarAUsoLocal({ ...cables, pago: "pago-en-curso" }, { ...admin, cantidad: 2 })), "Separar con un pago en curso: no");
 assert(modo(evaluarPasarAUsoLocal({ ...cables, pago: "falta-respaldo" }, { ...admin, cantidad: 2 })) === "separar", "Separar algo sin respaldo: sí (las dos partes siguen sin respaldo)");
 
+console.log("\n— Packing histórico y separación de unidades —");
+const adaptadores = { ...cables, sku: "ADP-000001", enPacking: true, estadoPacking: "Recibido", pago: "falta-respaldo" as const };
+const separacion = evaluarPasarAUsoLocal(adaptadores, { ...admin, cantidad: 1 });
+assert(separacion.ok && separacion.modo === "separar" && separacion.quedan === 4, "ADP-000001: 1 de 5 recibidos pasa a uso local pese al packing histórico");
+for (const estadoPacking of ["En revisión", "Cerrado final"]) {
+  assert(modo(evaluarPasarAUsoLocal({ ...adaptadores, estadoPacking }, { ...admin, cantidad: 1 })) === "separar", `Packing ${estadoPacking}: el artículo recibido se puede separar`);
+}
+for (const estadoPacking of ["En Proceso", "Cerrado", "En tránsito", "Con novedad", "Cancelado", "", "Desconocido"]) {
+  assert(!ok(evaluarPasarAUsoLocal({ ...adaptadores, estadoPacking }, { ...admin, cantidad: 1 })), `Packing ${estadoPacking || "sin estado"}: se conserva el bloqueo`);
+}
+assert(!ok(evaluarPasarAUsoLocal({ ...adaptadores, estadoPacking: undefined }, { ...admin, cantidad: 1 })), "Packing sin consultar: no se supone recibido");
+assert(!ok(evaluarPasarAUsoLocal({ ...adaptadores, recibido: false }, { ...admin, cantidad: 1 })), "Packing recibido no sustituye la recepción del artículo");
+assert(!ok(evaluarPasarAUsoLocal({ ...adaptadores, pago: "pago-en-curso" }, { ...admin, cantidad: 1 })), "Packing histórico no permite separar durante un pago");
+assert(!ok(evaluarPasarAUsoLocal({ ...adaptadores, cantidadReservada: 5 }, { ...admin, cantidad: 1 })), "Packing histórico no libera unidades reservadas");
+assert(!ok(evaluarPasarAUsoLocal(adaptadores, { ...admin, cantidad: 1, esAdministrador: false })), "Packing histórico no evita el permiso de Administrador");
+assert(modo(evaluarPasarALaVenta({ ...adaptadores, usoLocal: true, estado: "Uso local" }, { ...admin, cantidad: 1 })) === "separar", "Un activo recibido con packing histórico también puede volver parcialmente a la venta");
+assert(!ok(evaluarPasarALaVenta({ ...adaptadores, usoLocal: true, estadoPacking: "En tránsito" }, { ...admin, cantidad: 1 })), "La vuelta parcial a la venta conserva el bloqueo de un packing en tránsito");
+
 const pcCaja: ArticuloParaMovimiento = { sku: "DES-1", usoLocal: true, recibido: true, estado: "Uso local", cantidad: 1, pago: "pagado" };
 const sillas: ArticuloParaMovimiento = { sku: "OTR-1", usoLocal: true, recibido: true, estado: "Uso local", cantidad: 4, pago: "sin-pago" };
 

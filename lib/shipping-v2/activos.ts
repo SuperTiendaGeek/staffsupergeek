@@ -59,6 +59,8 @@ export type ArticuloParaMovimiento = {
   cantidadReservada?: number | null;
   reservado?: boolean | null;
   enPacking?: boolean;
+  /** El vínculo al packing se conserva como historial incluso después de llegar. */
+  estadoPacking?: string | null;
   pago: SituacionPago;
 };
 
@@ -78,7 +80,9 @@ function validarBase(a: ArticuloParaMovimiento, cantidad: number, esAdministrado
 /** Para separar unidades el artículo tiene que estar quieto en la tienda. */
 function bloqueoParaSeparar(a: ArticuloParaMovimiento): string | null {
   if (a.recibido !== true) return "Para mover solo una parte, el artículo tiene que estar en la tienda (Recibido). Si viene en camino, mueve todas las unidades.";
-  if (a.enPacking) return "Está dentro de una caja de Logística: espera a que llegue o mueve todas las unidades.";
+  if (a.enPacking && !["recibido", "en revision", "cerrado final"].includes(normalize(a.estadoPacking))) {
+    return "Está dentro de una caja de Logística: espera a que llegue o mueve todas las unidades.";
+  }
   if (a.pago === "pago-en-curso") return "Está en un pago que se está registrando. Termina de registrarlo (o sácalo del pago) antes de separar unidades.";
   return null;
 }
