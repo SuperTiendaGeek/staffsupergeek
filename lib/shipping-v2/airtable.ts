@@ -300,7 +300,7 @@ import {
 } from "@/lib/shipping-v2/publicaciones";
 import { iaAnunciosDisponible } from "@/lib/shipping-v2/ia-anuncios-servidor";
 import type { ProductoPortal } from "@/lib/shopify/emparejar";
-import type { RegistroPortalShopify } from "@/lib/shopify/sincronizar";
+import { resumenPortal as resumenPortalShopify, type RegistroPortalShopify } from "@/lib/shopify/sincronizar";
 import {
   diferenciaCuadre,
   estadoTrasCuadre,
@@ -12134,16 +12134,17 @@ export async function getShippingV2ProductosParaShopify(): Promise<ProductoPorta
   const F = SHIPPING_V2_ITEM_FIELDS;
   const [registros, publicaciones] = await Promise.all([
     listRecords(SHIPPING_V2_TABLES.items, {
-      fields: [F.sku, F.nombre, F.categoria, F.estadoItem, F.precioVentaFinal, F.cantidad, F.cantidadReservada, F.reservado, F.skuProveedor, "SKUs anteriores"],
+      fields: Array.from(new Set([...camposRegistroShopify(), F.nombre, F.skuProveedor, "SKUs anteriores"])),
     }),
     listRecords(TABLA_PUBLICACIONES, { fields: ["SKU", "Canal", "Alcance", "Título"] }),
   ]);
-  type Grupo = { sku: string; nombres: string[]; nombreVivo: string; categoria: string; precio: number | null; precioVivo: number | null; stock: number; anteriores: Set<string>; proveedor: Set<string>; titulos: string[]; tituloShopify: string };
+  type Grupo = { sku: string; nombres: string[]; nombreVivo: string; categoria: string; precio: number | null; precioVivo: number | null; registros: RegistroPortalShopify[]; anteriores: Set<string>; proveedor: Set<string>; titulos: string[]; tituloShopify: string };
   const grupos = new Map<string, Grupo>();
   for (const r of registros) {
     const sku = normalizeSku(firstString(r.fields[F.sku]));
     if (!sku) continue;
-    const g = grupos.get(sku) ?? { sku, nombres: [], nombreVivo: "", categoria: "", precio: null, precioVivo: null, stock: 0, anteriores: new Set<string>(), proveedor: new Set<string>(), titulos: [], tituloShopify: "" };
+    const g = grupos.get(sku) ?? { sku, nombres: [], nombreVivo: "", categoria: "", precio: null, precioVivo: null, registros: [], anteriores: new Set<string>(), proveedor: new Set<string>(), titulos: [], tituloShopify: "" };
+    g.registros.push(registroShopifyDe(r));
     const nombre = firstString(r.fields[F.nombre]);
     const estado = firstString(r.fields[F.estadoItem]);
     const precio = firstNumber(r.fields[F.precioVentaFinal]);
@@ -12154,13 +12155,6 @@ export async function getShippingV2ProductosParaShopify(): Promise<ProductoPorta
     if (precio !== null && precio > 0) {
       g.precio ??= precio;
       if (vivo) g.precioVivo ??= precio;
-    }
-    if (estado === "Disponible") {
-      g.stock += unidadesLibres({
-        cantidad: firstNumber(r.fields[F.cantidad]),
-        cantidadReservada: firstNumber(r.fields[F.cantidadReservada]),
-        reservado: firstBoolean(r.fields[F.reservado]),
-      });
     }
     for (const s of firstString(r.fields["SKUs anteriores"]).split(/[\s,;]+/)) if (normalizeSku(s)) g.anteriores.add(normalizeSku(s));
     const proveedor = firstString(r.fields[F.skuProveedor]).trim();
@@ -12182,7 +12176,8 @@ export async function getShippingV2ProductosParaShopify(): Promise<ProductoPorta
     skusAnteriores: Array.from(g.anteriores).filter((s) => s !== g.sku),
     skusProveedor: Array.from(g.proveedor),
     precio: g.precioVivo ?? g.precio,
-    stock: g.stock,
+    // El MISMO cálculo que la sincronización (4-dic): lo que Shopify debe mostrar.
+    stock: resumenPortalShopify(g.registros).stock,
     categoria: g.categoria,
   }));
 }
@@ -12280,31 +12275,41 @@ export async function guardarVinculoShopifyShippingV2(
 
 // ─── Shopify etapa 2: lo que la sincronización lee y escribe (30-nov-2026) ───
 
-/** Los registros de los SKU (o de todo el inventario) con lo que decide stock y precio para Shopify. */
-export async function getShippingV2RegistrosParaShopify(skus?: string[]): Promise<RegistroPortalShopify[]> {
+/** Campos de Shipping Items que deciden stock y precio para Shopify (sincronizar.ts). */
+function camposRegistroShopify() {
   const F = SHIPPING_V2_ITEM_FIELDS;
-  const campos = [F.sku, F.estadoItem, F.categoria, F.cantidad, F.cantidadReservada, F.reservado, F.disponibleVenta, F.recibido, F.requiereInspeccion, "Revisado física/técnicamente", F.precioVentaFinal, F.fechaRegistro];
-  const mapa = (r: AirtableRecord): RegistroPortalShopify => ({
+  return [F.sku, F.estadoItem, F.estadoRevision, F.categoria, "Es uso local", F.cantidad, F.cantidadReservada, F.reservado, F.recibido, F.requiereInspeccion, "Revisado física/técnicamente", F.precioVentaFinal, F.fechaRegistro];
+}
+
+function registroShopifyDe(r: AirtableRecord): RegistroPortalShopify {
+  const F = SHIPPING_V2_ITEM_FIELDS;
+  return {
     id: r.id,
     sku: normalizeSku(firstString(r.fields[F.sku])),
     estado: firstString(r.fields[F.estadoItem]),
+    estadoRevision: firstString(r.fields[F.estadoRevision]),
     categoria: firstString(r.fields[F.categoria]),
+    usoLocal: firstBoolean(r.fields["Es uso local"]) === true,
     cantidad: firstNumber(r.fields[F.cantidad]),
     cantidadReservada: firstNumber(r.fields[F.cantidadReservada]),
     reservado: firstBoolean(r.fields[F.reservado]) === true,
-    disponibleVenta: firstBoolean(r.fields[F.disponibleVenta]) === true,
     recibido: firstBoolean(r.fields[F.recibido]) === true,
     requiereInspeccion: firstBoolean(r.fields[F.requiereInspeccion]) === true,
     inspeccionFirmada: firstBoolean(r.fields["Revisado física/técnicamente"]) === true,
     precio: firstNumber(r.fields[F.precioVentaFinal]),
     fechaRegistro: firstString(r.fields[F.fechaRegistro]) || undefined,
-  });
-  if (!skus) return (await listRecords(SHIPPING_V2_TABLES.items, { fields: campos })).map(mapa).filter((r) => r.sku);
+  };
+}
+
+/** Los registros de los SKU (o de todo el inventario) con lo que decide stock y precio para Shopify. */
+export async function getShippingV2RegistrosParaShopify(skus?: string[]): Promise<RegistroPortalShopify[]> {
+  const F = SHIPPING_V2_ITEM_FIELDS;
+  if (!skus) return (await listRecords(SHIPPING_V2_TABLES.items, { fields: camposRegistroShopify() })).map(registroShopifyDe).filter((r) => r.sku);
   const lista = Array.from(new Set(skus.map((x) => normalizeSku(cleanString(x))).filter(Boolean)));
   const salida: RegistroPortalShopify[] = [];
   for (let i = 0; i < lista.length; i += 20) {
     const formula = `OR(${lista.slice(i, i + 20).map((x) => `UPPER({${F.sku}}) = '${escapeFormulaString(x)}'`).join(", ")})`;
-    salida.push(...(await listRecords(SHIPPING_V2_TABLES.items, { filterByFormula: formula, fields: campos })).map(mapa));
+    salida.push(...(await listRecords(SHIPPING_V2_TABLES.items, { filterByFormula: formula, fields: camposRegistroShopify() })).map(registroShopifyDe));
   }
   return salida;
 }
