@@ -215,9 +215,9 @@ function revisarErrores(errores: ErroresUsuario | null | undefined, que: string)
   if (errores?.length) throw new ErrorShopify(`Shopify no ${que}: ${textoErrores(errores)}`, "usuario");
 }
 
-export type InventarioPorSucursal = { enTienda: number | null; enOtras: number };
+export type InventarioPorSucursal = { enTienda: number | null; comprometidas: number; enOtras: number };
 
-/** Disponible en la sucursal de la tienda (null = no activado ahí) y en las demás, por inventoryItem. */
+/** Disponible y comprometido (pedidos web sin despachar) en la sucursal de la tienda (null = no activado ahí) y disponible en las demás, por inventoryItem. */
 export async function leerInventariosShopify(inventarioIds: string[]): Promise<Map<string, InventarioPorSucursal>> {
   const { sucursalTienda } = configShopify();
   const salida = new Map<string, InventarioPorSucursal>();
@@ -227,20 +227,23 @@ export async function leerInventariosShopify(inventarioIds: string[]): Promise<M
       nodes: Array<{ id: string; inventoryLevels?: { nodes: Array<{ location: { id: string }; quantities: Array<{ name: string; quantity: number }> }> } } | null>;
     }>(
       `query Inventarios($ids: [ID!]!) {
-        nodes(ids: $ids) { ... on InventoryItem { id inventoryLevels(first: 10) { nodes { location { id } quantities(names: ["available"]) { name quantity } } } } }
+        nodes(ids: $ids) { ... on InventoryItem { id inventoryLevels(first: 10) { nodes { location { id } quantities(names: ["available", "committed"]) { name quantity } } } } }
       }`,
       { ids: ids.slice(i, i + 100) }
     );
     for (const nodo of datos.nodes) {
       if (!nodo?.id) continue;
       let enTienda: number | null = null;
+      let comprometidas = 0;
       let enOtras = 0;
       for (const nivel of nodo.inventoryLevels?.nodes ?? []) {
         const disponible = nivel.quantities.find((q) => q.name === "available")?.quantity ?? 0;
-        if (nivel.location.id === sucursalTienda) enTienda = disponible;
-        else enOtras += Math.max(0, disponible);
+        if (nivel.location.id === sucursalTienda) {
+          enTienda = disponible;
+          comprometidas = Math.max(0, nivel.quantities.find((q) => q.name === "committed")?.quantity ?? 0);
+        } else enOtras += Math.max(0, disponible);
       }
-      salida.set(nodo.id, { enTienda, enOtras });
+      salida.set(nodo.id, { enTienda, comprometidas, enOtras });
     }
   }
   return salida;

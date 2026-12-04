@@ -30,7 +30,9 @@ import {
   type ProductoShopify,
 } from "./catalogo";
 import { estadoEnElCanal, normalizarSku } from "./reglas";
-import { describirCambios, hayCambios, planSincronizacion, type PlanSincronizacion, type RegistroPortalShopify, type VinculoParaSincronizar } from "./sincronizar";
+import { saldosPorRegistro } from "@/lib/shipping-v2/kardex";
+import { leerMovimientosDeRegistros } from "@/lib/shipping-v2/kardex-registro";
+import { cuentaParaShopify, describirCambios, hayCambios, planSincronizacion, type PlanSincronizacion, type RegistroPortalShopify, type VinculoParaSincronizar } from "./sincronizar";
 
 // ─── Ajustes (interruptor de la automática) ─────────────────────────────────
 
@@ -78,9 +80,15 @@ async function armarPlanes(publicaciones: Publicacion[], registros: RegistroPort
     const producto = productos.get(p.idCanal ?? "");
     return (producto?.variantes ?? []).filter((v) => p.variantesIdCanal?.includes(v.id)).map((v) => v.inventarioId);
   });
-  const inventarios = await leerInventariosShopify(inventarioIds);
+  const skusVinculados = new Set(publicaciones.map((p) => normalizarSku(p.sku)));
   const porSku = new Map<string, RegistroPortalShopify[]>();
-  for (const r of registros) porSku.set(r.sku, [...(porSku.get(r.sku) ?? []), r]);
+  for (const r of registros) if (skusVinculados.has(r.sku)) porSku.set(r.sku, [...(porSku.get(r.sku) ?? []), r]);
+  // El Kardex audita la cantidad: se lee el saldo de cada registro que aporta stock (por registro,
+  // nunca por SKU, así un movimiento de un registro borrado no suma). Si la lectura falla, la
+  // sincronización falla: jamás se interpreta como stock 0.
+  const contados = [...porSku.values()].flat().filter(cuentaParaShopify).map((r) => r.id);
+  const [inventarios, movimientos] = await Promise.all([leerInventariosShopify(inventarioIds), leerMovimientosDeRegistros(contados)]);
+  const saldos = new Map<string, number>([...saldosPorRegistro(movimientos)].map(([id, s]) => [id, s.cantidad]));
 
   return publicaciones.map((p) => {
     const producto = productos.get(p.idCanal ?? "") ?? null;
@@ -102,10 +110,11 @@ async function armarPlanes(publicaciones: Publicacion[], registros: RegistroPort
           vendeSinStock: v.vendeSinStock,
           controlaStock: v.controlaStock,
           enTienda: inventarios.get(v.inventarioId)?.enTienda ?? null,
+          comprometidas: inventarios.get(v.inventarioId)?.comprometidas ?? 0,
           enOtras: inventarios.get(v.inventarioId)?.enOtras ?? 0,
         })),
     };
-    return planSincronizacion(vinculo, porSku.get(sku) ?? []);
+    return planSincronizacion(vinculo, porSku.get(sku) ?? [], saldos);
   });
 }
 

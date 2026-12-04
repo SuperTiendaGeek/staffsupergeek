@@ -31,9 +31,13 @@ const productos = new Map<string, Prod>([
   ["gid://shopify/Product/221", { id: "gid://shopify/Product/221", titulo: "Sistema de Alivio de Dolor AccuRelief", estado: "ACTIVE", variantes: [{ id: "gid://shopify/ProductVariant/221", inv: "gid://shopify/InventoryItem/221", precio: 25, politica: "DENY", disponible: 1 }] }],
   ["gid://shopify/Product/300", { id: "gid://shopify/Product/300", titulo: "Cable", estado: "ACTIVE", variantes: [{ id: "gid://shopify/ProductVariant/300", inv: "gid://shopify/InventoryItem/300", precio: 5, politica: "CONTINUE", disponible: 2 }] }],
   ["gid://shopify/Product/900", { id: "gid://shopify/Product/900", titulo: "Viejo", estado: "ACTIVE", variantes: [{ id: "gid://shopify/ProductVariant/900", inv: "gid://shopify/InventoryItem/900", precio: 9, politica: "DENY", disponible: 0 }] }],
+  ["gid://shopify/Product/34", { id: "gid://shopify/Product/34", titulo: "Cargador Apple 18W", estado: "ACTIVE", variantes: [{ id: "gid://shopify/ProductVariant/34", inv: "gid://shopify/InventoryItem/34", precio: 15, politica: "DENY", disponible: 0 }] }],
+  ["gid://shopify/Product/50", { id: "gid://shopify/Product/50", titulo: "Mouse", estado: "ACTIVE", variantes: [{ id: "gid://shopify/ProductVariant/50", inv: "gid://shopify/InventoryItem/50", precio: 10, politica: "DENY", disponible: 1 }] }],
 ]);
 const llamadas: Array<{ op: string; variables: Record<string, unknown> }> = [];
 let ventaEnLaWeb = false; // simula una venta en Shopify entre la lectura y la escritura
+let kardexCaido = false;
+const comprometidas = new Map<string, number>(); // pedidos web sin despachar (aún no registrados en el portal)
 
 function shopify(cuerpo: { query: string; variables: Record<string, unknown> }) {
   const op = /(query|mutation)\s+(\w+)/.exec(cuerpo.query)?.[2] ?? "";
@@ -50,7 +54,7 @@ function shopify(cuerpo: { query: string; variables: Record<string, unknown> }) 
     const todas = [...productos.values()].flatMap((p) => p.variantes);
     return json(200, { data: { nodes: ids.map((id) => {
       const v = todas.find((x) => x.inv === id);
-      return v ? { id, inventoryLevels: { nodes: [{ location: { id: OTAVALO }, quantities: [{ name: "available", quantity: v.disponible }] }] } } : null;
+      return v ? { id, inventoryLevels: { nodes: [{ location: { id: OTAVALO }, quantities: [{ name: "available", quantity: v.disponible }, { name: "committed", quantity: comprometidas.get(id) ?? 0 }] }] } } : null;
     }) } });
   }
   if (op === "ActualizarVariantes") {
@@ -86,6 +90,7 @@ global.fetch = (async (entrada: string | URL | Request, init?: RequestInit) => {
   }
   const partes = decodeURIComponent(url.pathname).split("/").filter(Boolean);
   const tabla = partes[2];
+  if (tabla === "Shipping Kardex" && kardexCaido) return json(503, { error: "SERVICE_UNAVAILABLE" });
   if (!tablas.has(tabla)) tablas.set(tabla, new Map());
   const store = tablas.get(tabla)!;
   if (metodo === "POST" || metodo === "PATCH") {
@@ -101,6 +106,10 @@ global.fetch = (async (entrada: string | URL | Request, init?: RequestInit) => {
   if (igual) registros = registros.filter((r) => String(r.fields[igual[1]] ?? "") === igual[2]);
   const upper = [...formula.matchAll(/UPPER\(\{([^}]+)\}\) = '([^']*)'/g)];
   if (upper.length) registros = registros.filter((r) => upper.some((m) => String(r.fields[m[1]] ?? "").toUpperCase() === m[2]));
+  else if (formula.startsWith("OR(")) {
+    const iguales = [...formula.matchAll(/\{([^}]+)\}='([^']*)'/g)];
+    registros = registros.filter((r) => iguales.some((m) => String(r.fields[m[1]] ?? "") === m[2]));
+  }
   return json(200, { records: registros });
 }) as typeof fetch;
 
@@ -112,11 +121,27 @@ process.env.SHOPIFY_CLIENT_ID = "id-simulado";
 process.env.SHOPIFY_CLIENT_SECRET = "secreto-simulado";
 
 const vendible = { [F.estadoItem]: "Disponible", [F.categoria]: "Otros", [F.disponibleVenta]: true, [F.recibido]: true, [F.fechaRegistro]: "2026-10-01" };
-crear(T.items, { ...vendible, [F.sku]: "OTR-000221", [F.cantidad]: 1, [F.precioVentaFinal]: 15 });
-crear(T.items, { ...vendible, [F.sku]: "CAB-000300", [F.cantidad]: 2, [F.cantidadReservada]: 2, [F.precioVentaFinal]: 5 });
+const KARDEX = "Shipping Kardex";
+let clave = 1;
+function entrada(registroId: string, sku: string, cantidad: number) {
+  crear(KARDEX, { Clave: `k${clave++}`, Fecha: "2026-11-01T10:00:00.000Z", Tipo: "Entrada", Motivo: "Compra recibida", Cantidad: cantidad, "Registro ID": registroId, SKU: sku, "Ámbito": "Mercadería" });
+}
+const it221 = crear(T.items, { ...vendible, [F.sku]: "OTR-000221", [F.cantidad]: 1, [F.precioVentaFinal]: 15 });
+const it300 = crear(T.items, { ...vendible, [F.sku]: "CAB-000300", [F.cantidad]: 2, [F.cantidadReservada]: 2, [F.precioVentaFinal]: 5 });
+// ACC-000034 (caso del 4-dic): en la tienda, "En revisión", requiere inspección y sin firmar.
+const it34 = crear(T.items, { ...vendible, [F.sku]: "ACC-000034", [F.estadoItem]: "En revisión", [F.disponibleVenta]: false, [F.requiereInspeccion]: true, [F.cantidad]: 1, [F.precioVentaFinal]: 15 });
+// Un mouse cuyo Kardex dice 1 pero el registro dice 3.
+const it50 = crear(T.items, { ...vendible, [F.sku]: "ACC-000050", [F.cantidad]: 3, [F.precioVentaFinal]: 10 });
+entrada(it221.id, "OTR-000221", 1);
+entrada(it300.id, "CAB-000300", 2);
+entrada(it34.id, "ACC-000034", 1);
+entrada(it50.id, "ACC-000050", 1);
+entrada("recBORRADO0000001", "ACC-000034", 1); // movimiento de un registro que ya no existe: no suma
 const PUBS = "Shipping Publicaciones";
 const pub221 = crear(PUBS, { SKU: "OTR-000221", Canal: "Shopify", Alcance: "Producto", Estado: "Publicado", "ID en el canal": "gid://shopify/Product/221", "ID variante en el canal": "gid://shopify/ProductVariant/221" });
 crear(PUBS, { SKU: "CAB-000300", Canal: "Shopify", Alcance: "Producto", Estado: "Publicado", "ID en el canal": "gid://shopify/Product/300", "ID variante en el canal": "gid://shopify/ProductVariant/300" });
+crear(PUBS, { SKU: "ACC-000034", Canal: "Shopify", Alcance: "Producto", Estado: "Publicado", "ID en el canal": "gid://shopify/Product/34", "ID variante en el canal": "gid://shopify/ProductVariant/34" });
+crear(PUBS, { SKU: "ACC-000050", Canal: "Shopify", Alcance: "Producto", Estado: "Publicado", "ID en el canal": "gid://shopify/Product/50", "ID variante en el canal": "gid://shopify/ProductVariant/50" });
 
 async function main() {
   // 1. OTR-000221: solo cambia el precio.
@@ -143,6 +168,25 @@ async function main() {
   // 4. Un SKU sin vínculo no se toca.
   const [r4] = await sincronizarSkusShopify(["LAP-999999"], { por: "Prueba", origen: "ficha" });
   assert(Boolean(r4.omitido?.includes("No está vinculado")), "SKU sin vínculo: no se toca");
+
+  // 4b. ACC-000034: la inspección pendiente no lo esconde, pero un pedido web sin registrar frena la subida.
+  comprometidas.set("gid://shopify/InventoryItem/34", 1);
+  const [r34a] = await sincronizarSkusShopify(["ACC-000034"], { por: "Prueba", origen: "ficha" });
+  assert(r34a.ok && !r34a.cambios.length && r34a.avisos.some((a) => a.includes("pedido(s) web")), "con un pedido web sin registrar en el portal, el stock no se sube (no se vende dos veces)");
+  comprometidas.delete("gid://shopify/InventoryItem/34");
+  const [r34] = await sincronizarSkusShopify(["ACC-000034"], { por: "Prueba", origen: "ficha" });
+  assert(r34.cambios.includes("Stock 0 → 1") && productos.get("gid://shopify/Product/34")!.variantes[0].disponible === 1, "ACC-000034 «En revisión» sin firma: se publica con stock 1");
+  assert(r34.avisos.some((a) => a.includes("sin inspección firmada")), "…avisando que se revisa antes de entregar");
+
+  // 4c. Kardex 1 ≠ registro 3: el stock no se toca.
+  const [r50] = await sincronizarSkusShopify(["ACC-000050"], { por: "Prueba", origen: "ficha" });
+  assert(!r50.cambios.length && r50.avisos.some((a) => a.includes("Kardex no cuadra")) && productos.get("gid://shopify/Product/50")!.variantes[0].disponible === 1, "si el Kardex no cuadra, el stock de Shopify no se cambia");
+
+  // 4d. Si el Kardex no se puede leer, falla: nunca se toma como stock 0.
+  kardexCaido = true;
+  const [r221caido] = await sincronizarSkusShopify(["OTR-000221"], { por: "Prueba", origen: "ficha" }).catch((e) => [{ sku: "OTR-000221", ok: false, cambios: [], error: String(e), avisos: [] }]);
+  kardexCaido = false;
+  assert(!r221caido.ok && !llamadas.slice(-3).some((l) => l.op === "FijarStock"), "Kardex sin respuesta → error y sin tocar Shopify");
 
   // 5. Archivar: solo lo que NO está vinculado.
   let error5 = "";
